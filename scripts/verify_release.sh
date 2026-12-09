@@ -18,7 +18,11 @@ EXECUTABLE="$APP/Contents/MacOS/Zipic"
 test -x "$EXECUTABLE"
 test -s "$APP/Contents/Resources/AppIcon.icns"
 test -s "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
-test -s "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+for lang in en zh-Hans zh-Hant; do
+  test -s "$APP/Contents/Resources/$lang.lproj/InfoPlist.strings"
+  test -s "$APP/Contents/Resources/$lang.lproj/Localizable.strings"
+done
+python3 "$ROOT_DIR/scripts/check_localizations.py" "$APP/Contents/Resources"
 plutil -lint "$INFO" >/dev/null
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" == 'tech.xinxiao.zipic' ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" == "$VERSION" ]]

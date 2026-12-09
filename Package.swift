@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "Zipic",
+    defaultLocalization: "zh-Hans",
     platforms: [
         .macOS(.v14)
     ],
@@ -14,7 +15,8 @@ let package = Package(
     targets: [
         .target(
             name: "TuyaCore",
-            path: "Sources/TuyaCore"
+            path: "Sources/TuyaCore",
+            resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "Zipic",

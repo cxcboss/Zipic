@@ -251,9 +251,9 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
     let bytes = Data(("<svg width='50' height='40'><text>" + String(repeating: "sample ", count: 300) + "</text></svg>").utf8)
     try bytes.write(to: input)
     let no = try await run(input, .init(compressionMode:.targetSize,targetSizeKB:1))
-    #expect(!no.didWriteOutput && no.outputSize > 1024 && no.note?.contains(ZipicL10n.text("未达到目标大小","Target size was not reached")) == true)
+    #expect(!no.didWriteOutput && no.outputSize > 1024 && no.note?.contains(ZipicL10n.string("target.size.was.not.reached")) == true)
     let yes = try await run(input, .init(compressionMode:.targetSize,targetSizeKB:.max))
-    #expect(!yes.didWriteOutput && yes.note?.contains(ZipicL10n.text("未达到目标大小","Target size was not reached")) == false)
+    #expect(!yes.didWriteOutput && yes.note?.contains(ZipicL10n.string("target.size.was.not.reached")) == false)
 }
 
 @Test func transparentPNGFlattensToWhiteAndExplainsConversion() async throws {
@@ -269,7 +269,7 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
     try #require(CGImageDestinationFinalize(dst))
     try (png as Data).write(to:url)
     let output = try await run(url,.init(outputFormat:.jpg))
-    #expect(output.note?.contains(ZipicL10n.text("铺白","white")) == true)
+    #expect(output.note?.contains(ZipicL10n.string("transparent.areas.were.flattened.onto.white.for.jpg.output")) == true)
     let src = try #require(CGImageSourceCreateWithURL(output.destinationURL as CFURL,nil))
     let image = try #require(CGImageSourceCreateImageAtIndex(src,0,nil))
     let left = try #require(image.cropping(to:CGRect(x:5,y:20,width:1,height:1)))
@@ -294,4 +294,81 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
     job.cancel()
     await #expect(throws: CancellationError.self) { try await job.value }
     #expect(start.duration(to:clock.now) < .seconds(4))
+}
+
+@Test func automaticLanguageFollowsSupportedPreferenceInOrder() {
+    let cases: [([String], ZipicL10n.Language)] = [
+        (["zh-Hans-CN", "en-US"], .simplified), (["fr", "zh-SG", "en"], .simplified),
+        (["en-CN", "zh-Hans"], .english), (["ja", "en-GB", "zh"], .english),
+        (["zh_Hant_HK"], .traditional), (["zh-Hans-TW"], .simplified),
+        (["zh-TW"], .traditional), (["zh-HK"], .traditional), (["zh-MO"], .traditional),
+        (["zh-Hant-CN"], .traditional), (["de", "ja"], .simplified), ([], .simplified)
+    ]
+    for (preferences, expected) in cases { #expect(ZipicL10n.match(preferences) == expected) }
+    #expect(["Zipic", "图缩", "圖縮"].contains(ZipicL10n.appName))
+    #expect(ZipicL10n.format("unable.to.read", "photo-100%.png").contains("photo-100%.png"))
+}
+
+@Test func fittingImageKeepsExactPixelsMetadataAndBytes() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("enough.jpg"), original = try imageData("public.jpeg", orientation: 6)
+    try original.write(to: url)
+    let result = try await run(url, .init(compressionMode: .targetSize, targetSizeKB: 100))
+    #expect(!result.didWriteOutput && result.destinationURL == url)
+    #expect(result.pixelWidth == 64 && result.pixelHeight == 96)
+    #expect(result.outputSize == Int64(original.count))
+    #expect(result.note == ZipicL10n.string("already.fits"))
+    #expect(try Data(contentsOf:url) == original)
+    #expect(f.files == ["enough.jpg"])
+}
+
+@Test func fittingFastPathNeverSkipsExplicitResizeOrConversion() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("source.png"), original = try imageData("public.png")
+    try original.write(to:url)
+    let small = try await run(url, .init(maxWidth: 48, compressionMode:.targetSize, targetSizeKB: 100))
+    let jpeg = try await run(url, .init(compressionMode:.targetSize, targetSizeKB: 100, outputFormat:.jpg))
+    #expect(small.pixelWidth == 48 && small.destinationURL != url)
+    #expect(jpeg.codec == .jpeg && jpeg.destinationURL.pathExtension == "jpg")
+    let customDir=f.url("exports")
+    let custom = try await run(url, .init(compressionMode:.targetSize, targetSizeKB:100, saveMode:.customFolder, customDirectory:customDir))
+    let explicit = try await run(url, .init(compressionMode:.targetSize, targetSizeKB:100, outputFormat:.png))
+    let quality = try await run(url, .init(compressionMode:.quality))
+    for encoded in [custom, explicit, quality] { #expect(encoded.note != ZipicL10n.string("already.fits")) }
+    #expect(try Data(contentsOf:url) == original)
+}
+
+@Test func transparentWebPFallbackPreservesAlphaWhenEncoderAvailable() async throws {
+    guard FileManager.default.isExecutableFile(atPath:"/opt/homebrew/bin/cwebp")
+        || FileManager.default.isExecutableFile(atPath:"/usr/local/bin/cwebp") else { return }
+    let f = try Fixture(); defer { f.remove() }
+    let c = try #require(CGContext(data:nil,width:16,height:16,bitsPerComponent:8,bytesPerRow:0,
+        space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+    c.setFillColor(red:1,green:0,blue:0,alpha:1)
+    c.fill(CGRect(x:0,y:0,width:8,height:16))
+    let data = NSMutableData()
+    let png = try #require(CGImageDestinationCreateWithData(data,"public.png" as CFString,1,nil))
+    CGImageDestinationAddImage(png,try #require(c.makeImage()),nil); try #require(CGImageDestinationFinalize(png))
+    let url=f.url("alpha.png"); try (data as Data).write(to:url)
+    let result=try await run(url,.init(outputFormat:.webP))
+    let src=try #require(CGImageSourceCreateWithURL(result.destinationURL as CFURL,nil))
+    let cg=try #require(CGImageSourceCreateImageAtIndex(src,0,nil))
+    var rgba=[UInt8](repeating:0,count:16*16*4)
+    try rgba.withUnsafeMutableBytes { raw in
+        let ctx=try #require(CGContext(data:raw.baseAddress,width:16,height:16,bitsPerComponent:8,bytesPerRow:64,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(cg,in:CGRect(x:0,y:0,width:16,height:16))
+    }
+    #expect(rgba[3] == 255 && rgba[15*4+3] == 0)
+}
+
+@Test func commandErrorsKeepRawDiagnosticOutOfLocalizedStatus() async throws {
+    do {
+        try await CompressionEngine.runProcess(executable: URL(fileURLWithPath:"/bin/sh"),
+                                               arguments:["-c","echo technical-diagnostic >&2; exit 17"])
+        Issue.record("Expected encoder failure")
+    } catch let error as CompressionError {
+        #expect(error.localizedDescription == ZipicL10n.string("encoder.failed") + " (17)")
+        #expect(error.failureReason == "technical-diagnostic")
+    }
 }

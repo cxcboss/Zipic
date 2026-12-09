@@ -19,9 +19,9 @@ enum SessionFileError: LocalizedError {
     case sourceChanged, backupChanged, unsafeFile
     var errorDescription: String? {
         switch self {
-        case .sourceChanged: return ZipicL10n.text("原文件已变更，已停止写入", "The file changed. Nothing was replaced.")
-        case .backupChanged: return ZipicL10n.text("备份未通过校验", "The backup could not be verified.")
-        case .unsafeFile: return ZipicL10n.text("不能覆盖此文件", "This file cannot be replaced safely.")
+        case .sourceChanged: return ZipicL10n.string("the.file.changed.nothing.was.replaced")
+        case .backupChanged: return ZipicL10n.string("the.backup.could.not.be.verified")
+        case .unsafeFile: return ZipicL10n.string("this.file.cannot.be.replaced.safely")
         }
     }
 }

@@ -9,7 +9,7 @@ public enum OutputFormat: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .original:
-            return ZipicL10n.text("原格式", "Original")
+            return ZipicL10n.string("original.format")
         case .webP:
             return "WebP"
         case .png:
@@ -27,9 +27,9 @@ public enum CompressionMode: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .quality:
-            return ZipicL10n.text("压缩强度", "Compression")
+            return ZipicL10n.string("compression.strength")
         case .targetSize:
-            return ZipicL10n.text("文件大小", "File Size")
+            return ZipicL10n.string("file.size")
         }
     }
 }
@@ -42,11 +42,11 @@ public enum SaveMode: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .originalFolder:
-            return ZipicL10n.text("原文件夹", "Original Folder")
+            return ZipicL10n.string("original.folder")
         case .overwriteOriginal:
-            return ZipicL10n.text("覆盖原文件", "Overwrite Original")
+            return ZipicL10n.string("overwrite.original")
         case .customFolder:
-            return ZipicL10n.text("自定义文件夹", "Custom Folder")
+            return ZipicL10n.string("custom.folder")
         }
     }
 }
@@ -223,23 +223,33 @@ public enum CompressionError: LocalizedError, Sendable {
     case writeFailed(URL)
     case customFolderMissing
     case commandFailed(String)
+    case encoderExit(Int32, String)
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedInput(let url):
-            return ZipicL10n.text("暂不支持处理 \(url.lastPathComponent)", "This file type is not supported yet: \(url.lastPathComponent)")
+            return ZipicL10n.format("this.file.type.is.not.supported.yet", url.lastPathComponent)
         case .unreadableImage(let url):
-            return ZipicL10n.text("无法读取 \(url.lastPathComponent)", "Unable to read \(url.lastPathComponent)")
+            return ZipicL10n.format("unable.to.read", url.lastPathComponent)
         case .rasterizationFailed(let url):
-            return ZipicL10n.text("无法将 \(url.lastPathComponent) 渲染为位图", "Unable to rasterize \(url.lastPathComponent)")
+            return ZipicL10n.format("unable.to.rasterize", url.lastPathComponent)
         case .encodingFailed(let codec):
-            return ZipicL10n.text("导出 \(codec.fileExtension.uppercased()) 失败", "Failed to export \(codec.fileExtension.uppercased())")
+            return ZipicL10n.format("failed.to.export", codec.fileExtension.uppercased())
         case .writeFailed(let url):
-            return ZipicL10n.text("写入文件失败: \(url.path)", "Failed to write file: \(url.path)")
+            return ZipicL10n.format("failed.to.write.file", url.path)
         case .customFolderMissing:
-            return ZipicL10n.text("请选择自定义输出文件夹", "Please choose a custom output folder")
+            return ZipicL10n.string("please.choose.a.custom.output.folder")
         case .commandFailed(let message):
             return message
+        case let .encoderExit(code, _):
+            return ZipicL10n.string("encoder.failed") + " (\(code))"
         }
     }
+    /// Keep an external tool's original diagnostic for troubleshooting, but its
+    /// unlocalized stderr is not the primary error shown in a Chinese window.
+    public var failureReason: String? {
+        if case let .encoderExit(_, diagnostic) = self, !diagnostic.isEmpty { return diagnostic }
+        return nil
+    }
+
 }

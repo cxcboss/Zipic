@@ -7,9 +7,9 @@ struct ZipicApp: App {
     var body: some Scene {
         WindowGroup(AppStrings.appName) {
             MainWindowView(state: state)
-                .frame(minWidth: 560, minHeight: 460)
+                .frame(minWidth: 650, minHeight: 550)
         }
-        .defaultSize(width: 800, height: 580)
+        .defaultSize(width: 960, height: 690)
         .windowResizability(.contentMinSize)
     }
 }

@@ -4,7 +4,11 @@ Zipic 是一个使用 `SwiftUI + AppKit + ImageIO` 编写的原生 macOS 图片�
 
 - 中文显示名：`图缩`
 - 英文显示名：`Zipic`
-- 会根据系统语言自动切换显示名称和主要界面文案
+- 根据系统或 macOS 为此应用指定的语言自动选择简体中文、繁體中文或 English；未匹配时继续按系统首选语言列表查找
+
+![图缩中文工作台](docs/screenshots/workbench-zh-Hans.png)
+
+[1.1.1 更新说明与性能实测](docs/RELEASE-1.1.1.md)
 
 ## 功能
 
@@ -59,7 +63,7 @@ open .build/arm64-apple-macosx/debug/Zipic
 - 界面状态管理在 [Sources/Zipic/AppState.swift](Sources/Zipic/AppState.swift)
 - 主窗口布局在 [Sources/Zipic/MainWindowView.swift](Sources/Zipic/MainWindowView.swift)
 - 打包脚本会自动生成图标、复制 Swift 运行时、写入 `Info.plist` 并执行 ad-hoc 签名
-- 打包脚本会同时复制中英文 `InfoPlist.strings`，让 Finder 中的应用名跟随系统语言
+- 打包脚本会复制三种语言的 `Localizable.strings` 及 `InfoPlist.strings`，让 Finder 中的应用名跟随系统语言
 
 ## 说明修正
 

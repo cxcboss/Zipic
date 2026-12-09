@@ -1,31 +1,51 @@
 import Foundation
 
 public enum ZipicL10n {
-    public static var isChinese: Bool {
-        Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    public enum Language: String, Sendable {
+        case simplified = "zh-Hans", traditional = "zh-Hant", english = "en"
     }
 
-    public static var appName: String {
-        text("图缩", "Zipic")
+    /// Honor the OS and per-app language order. A region is not a language.
+    public static func match(_ preferences: [String]) -> Language {
+        for value in preferences {
+            let parts = value.replacingOccurrences(of: "_", with: "-").lowercased().split(separator: "-")
+            switch parts.first {
+            case "en": return .english
+            case "zh":
+                if parts.contains("hans") { return .simplified }
+                if parts.contains("hant") { return .traditional }
+                return parts.contains(where: { ["tw", "hk", "mo"].contains($0) }) ? .traditional : .simplified
+            default: continue
+            }
+        }
+        return .simplified
     }
 
-    public static var dropFormats: String {
-        text("支持 JPG / PNG / GIF / SVG / WebP", "Supports JPG / PNG / GIF / SVG / WebP")
+    public static let language = match(UserDefaults.standard.stringArray(forKey: "AppleLanguages") ?? Locale.preferredLanguages)
+    private static let table: Bundle = {
+        // Use the native language directory in the shipped app, or SwiftPM's
+        // resource bundle in development. No absolute build path in the app.
+        if let url = Bundle.main.url(forResource: language.rawValue, withExtension: "lproj"),
+           FileManager.default.fileExists(atPath: url.appendingPathComponent("Localizable.strings").path),
+           let bundle = Bundle(url: url) { return bundle }
+        #if SWIFT_PACKAGE
+        if let url = Bundle.module.url(forResource: language.rawValue, withExtension: "lproj"),
+           let bundle = Bundle(url: url) { return bundle }
+        #endif
+        return Bundle.main
+    }()
+
+    public static func string(_ key: String) -> String {
+        table.localizedString(forKey: key, value: nil, table: "Localizable")
     }
 
-    public static var memoryMessage: String {
-        text("正在逐张压缩并及时释放内存", "Compressing one image at a time to keep memory usage low")
+    public static func format(_ key: String, _ value: String) -> String {
+        String(format: string(key), locale: Locale(identifier: language.rawValue), value)
     }
 
-    public static func text(_ chinese: String, _ english: String) -> String {
-        isChinese ? chinese : english
-    }
-
+    public static var appName: String { string("app.name") }
+    public static var dropFormats: String { string("formats") }
     public static func imageCount(_ count: Int) -> String {
-        isChinese ? "共 \(count) 张图片" : "\(count) image\(count == 1 ? "" : "s")"
-    }
-
-    public static func savings(_ percent: Int) -> String {
-        isChinese ? "节省 \(percent)%" : "Saved \(percent)%"
+        format(count == 1 ? "image.one" : "image.many", String(count))
     }
 }

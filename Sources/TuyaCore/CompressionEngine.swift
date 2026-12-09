@@ -88,28 +88,28 @@ public enum CompressionEngine {
             request.validateOverwrite = {
                 try supplied?()
                 guard let initial, initial == FileStamp(url) else {
-                    throw CompressionError.commandFailed(ZipicL10n.text("原图已变化，未覆盖", "Original changed; not overwritten"))
+                    throw CompressionError.commandFailed(ZipicL10n.string("original.changed.not.overwritten"))
                 }
             }
         }
         let metadata = try await inspectImage(at: request.inputURL)
         if metadata.isAnimated && metadata.sourceFormat != .gif {
-            throw CompressionError.commandFailed(ZipicL10n.text("多帧图片未修改", "Multi-frame image left unchanged; this format is not supported"))
+            throw CompressionError.commandFailed(ZipicL10n.string("multi.frame.image.left.unchanged.this.format.is.not.supported"))
         }
         guard request.settings.outputFormat != .original || OutputCodec(rawValue: metadata.sourceFormat.rawValue) != nil else {
-            throw CompressionError.commandFailed(ZipicL10n.text("请选择导出格式，原图未修改", "Choose an export format; the original was not changed"))
+            throw CompressionError.commandFailed(ZipicL10n.string("choose.an.export.format.the.original.was.not.changed"))
         }
         var codec = resolveOutputCodec(requested: request.settings.outputFormat, source: metadata.sourceFormat)
         var notes: [String] = []
         if metadata.isAnimated && codec != .gif {
             codec = .gif
-            notes.append(ZipicL10n.text("保留 GIF 动画格式", "Kept GIF format to preserve animation"))
+            notes.append(ZipicL10n.string("kept.gif.format.to.preserve.animation"))
         }
         if metadata.sourceFormat == .svg && codec == .svg {
             return try await compressSVG(request: request, metadata: metadata, notes: notes)
         }
         guard metadata.pixelWidth > 0, metadata.pixelHeight > 0 else {
-            throw CompressionError.commandFailed(ZipicL10n.text("无法确定画布尺寸", "Cannot determine the canvas size"))
+            throw CompressionError.commandFailed(ZipicL10n.string("cannot.determine.the.canvas.size"))
         }
         if metadata.isAnimated {
             return try await compressAnimatedGIF(request: request, metadata: metadata, notes: notes)
@@ -127,12 +127,12 @@ private extension CompressionEngine {
         let sourceSize = root.canvasSize
         let resize = (request.settings.maxWidth ?? 0) > 0 || (request.settings.maxHeight ?? 0) > 0
         guard !resize || sourceSize != nil else {
-            throw CompressionError.commandFailed(ZipicL10n.text("无法确定画布尺寸", "Cannot resize an SVG without known canvas dimensions"))
+            throw CompressionError.commandFailed(ZipicL10n.string("cannot.resize.an.svg.without.known.canvas.dimensions"))
         }
         let target = sourceSize.map { resolvedSize(from: $0, settings: request.settings) }
         let needsResize = resize && target != sourceSize
         if needsResize, root.values["viewBox"] != nil, root.viewBoxSize == nil {
-            throw CompressionError.commandFailed(ZipicL10n.text("无法识别 SVG 视框", "Invalid SVG viewBox; original left unchanged"))
+            throw CompressionError.commandFailed(ZipicL10n.string("invalid.svg.viewbox.original.left.unchanged"))
         }
         let result = Data(root.optimized(resizingTo: needsResize ? target : nil).utf8)
         return try await finish(result, request: request, metadata: metadata, codec: .svg,
@@ -230,6 +230,29 @@ private extension CompressionEngine {
         let baseTarget = resolvedSize(from: originalSize, settings: request.settings)
         let targetBytes = targetLimit(request.settings)
 
+        // A target is a ceiling. Re-encoding an already fitting, unmodified
+        // image would add another lossy generation. Honor explicit conversions,
+        // resize requests, custom destinations and recovery snapshots.
+        if let targetBytes, metadata.fileSize <= targetBytes, baseTarget == originalSize,
+           request.settings.outputFormat == .original,
+           request.settings.saveMode != .customFolder,
+           request.inputURL.standardizedFileURL == request.originalURL.standardizedFileURL,
+           metadata.sourceFormat.rawValue == codec.rawValue,
+           metadata.sourceFormat != .svg {
+            // Force decoding before reporting success: a valid-looking header
+            // alone must not turn a truncated file into a successful result.
+            guard let source = CGImageSourceCreateWithURL(request.inputURL as CFURL, nil),
+                  CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+                throw CompressionError.unreadableImage(request.inputURL)
+            }
+            try Task.checkCancellation()
+            return CompressionResult(sourceURL: request.originalURL, destinationURL: request.originalURL,
+                                     originalSize: metadata.fileSize, outputSize: metadata.fileSize,
+                                     pixelWidth: metadata.pixelWidth, pixelHeight: metadata.pixelHeight,
+                                     codec: codec, note: ZipicL10n.string("already.fits"), didWriteOutput: false)
+        }
+
         var scaleFactor = 1.0
         var bestData: Data?
         var bestPixelSize = baseTarget
@@ -251,7 +274,7 @@ private extension CompressionEngine {
             let rendered = try render(
                 cgImage: raster,
                 targetSize: currentSize,
-                flattenAlpha: codec == .jpeg
+                flattenAlpha: codec == .jpeg || (codec == .webP && !raster.alphaInfo.containsAlpha)
             )
 
             let data = try await encodeImage(
@@ -265,7 +288,7 @@ private extension CompressionEngine {
             bestPixelSize = currentSize
 
             if codec == .jpeg && raster.alphaInfo.containsAlpha && mergedNotes == notes {
-                mergedNotes.append(ZipicL10n.text("JPG 输出已自动铺白透明背景", "Transparent areas were flattened onto white for JPG output"))
+                mergedNotes.append(ZipicL10n.string("transparent.areas.were.flattened.onto.white.for.jpg.output"))
             }
 
             if let targetBytes, Int64(data.count) > targetBytes {
@@ -342,7 +365,7 @@ private extension CompressionEngine {
         case .tiff, .bmp, .heic:
             let uti = outputUTI(for: codec)
             guard (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(uti as String) == true else {
-                throw CompressionError.commandFailed(ZipicL10n.text("系统不支持该格式导出", "System encoder unavailable; choose a different format"))
+                throw CompressionError.commandFailed(ZipicL10n.string("system.encoder.unavailable.choose.a.different.format"))
             }
             let properties: [CFString: Any] = codec == .heic ? [kCGImageDestinationLossyCompressionQuality: qualityFromLevel(settings.qualityLevel)] : [:]
             return try encodeCGImage(cgImage, uti: uti, properties: properties)
@@ -357,37 +380,45 @@ private extension CompressionEngine {
         targetBytes: Int64?
     ) throws -> Data {
         if let targetBytes {
-            var low = 0.08
-            var high = 0.96
-            var bestUnder: Data?
-            var smallestOver: Data?
-
-            for _ in 0..<9 {
+            // Keep exactly the previous nine-step quality grid. Probe its
+            // endpoint only when the first midpoint points that way: impossible
+            // targets do not require nine futile encodes at every resolution.
+            let minQ = 0.08, step = (0.96 - minQ) / 512
+            var cache: [Int: Data] = [:]
+            func probe(_ index: Int) throws -> Data {
                 try Task.checkCancellation()
-                let quality = (low + high) / 2
-                let data = try encodeCGImage(
-                    cgImage,
-                    uti: outputUTI(for: .jpeg),
-                    properties: [
-                        kCGImageDestinationLossyCompressionQuality: quality
-                    ]
-                )
-
+                if let hit = cache[index] { return hit }
+                let bytes = try encodeCGImage(cgImage, uti: outputUTI(for: .jpeg),
+                    properties: [kCGImageDestinationLossyCompressionQuality: minQ + Double(index) * step])
+                // Cache the two boundary probes only; large photos must not
+                // retain a copy of every encoded candidate simultaneously.
+                if index == 1 || index == 511 { cache[index] = bytes }
+                return bytes
+            }
+            var low = 0, high = 512
+            var bestUnder: Data?, smallestOver: Data?
+            for pass in 0..<9 {
+                let index = (low + high) / 2
+                let data = try probe(index)
                 if Int64(data.count) <= targetBytes {
                     bestUnder = data
-                    low = quality
+                    low = index
+                    if pass == 0, Double(data.count) * 2 < Double(targetBytes) {
+                        let top = try probe(511)
+                        if Int64(top.count) <= targetBytes { return top }
+                    }
                 } else {
                     smallestOver = smallerData(candidate: data, current: smallestOver)
-                    high = quality
+                    high = index
+                    if pass == 0, Double(data.count) > Double(targetBytes) * 2 {
+                        let floor = try probe(1)
+                        if Int64(floor.count) > targetBytes {
+                            return smallerData(candidate: floor, current: smallestOver)
+                        }
+                    }
                 }
             }
-
-            if let bestUnder {
-                return bestUnder
-            }
-            if let smallestOver {
-                return smallestOver
-            }
+            if let result = bestUnder ?? smallestOver { return result }
         }
 
         let quality = qualityFromLevel(settings.qualityLevel)
@@ -411,11 +442,20 @@ private extension CompressionEngine {
 
             defer { try? FileManager.default.removeItem(at: workingDirectory) }
 
-            let inputURL = workingDirectory.appendingPathComponent("input.png")
+            let png = workingDirectory.appendingPathComponent("input.png")
+            let tiff = workingDirectory.appendingPathComponent("input.tiff")
             let outputURL = workingDirectory.appendingPathComponent("output.webp")
-            let pngData = try encodeCGImage(cgImage, uti: outputUTI(for: .png), properties: [:])
-            try Task.checkCancellation()
-            try pngData.write(to: inputURL, options: .atomic)
+
+            func temporaryInput(_ url: URL, _ type: CFString, _ properties: [CFString: Any]) throws {
+                try Task.checkCancellation()
+                // Stream the intermediate directly to disk instead of retaining
+                // a second compressed image in memory.
+                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else {
+                    throw CompressionError.encodingFailed(.webP)
+                }
+                CGImageDestinationAddImage(dest, cgImage, properties as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else { throw CompressionError.encodingFailed(.webP) }
+            }
 
             var arguments = ["-quiet", "-mt", "-metadata", "none"]
             if let targetBytes {
@@ -424,9 +464,20 @@ private extension CompressionEngine {
                 let quality = Int((qualityFromLevel(settings.qualityLevel) * 100).rounded())
                 arguments += ["-q", "\(quality)"]
             }
-            arguments += [inputURL.path, "-o", outputURL.path]
-
-            try await runProcess(executable: cwebp, arguments: arguments)
+            // Bound temporary disk use; preserve the PNG path for alpha and
+            // very large rasters. Both paths feed identical rendered pixels.
+            if !cgImage.alphaInfo.containsAlpha, cgImage.width <= 16_000_000 / max(1, cgImage.height) {
+                do {
+                    try temporaryInput(tiff, outputUTI(for: .tiff), [
+                        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 1]
+                    ])
+                    try await runProcess(executable: cwebp, arguments: arguments + [tiff.path, "-o", outputURL.path])
+                    return try Data(contentsOf: outputURL)
+                } catch is CancellationError { throw CancellationError() }
+                catch { /* Some cwebp installations do not include TIFF. */ }
+            }
+            try temporaryInput(png, outputUTI(for: .png), [:])
+            try await runProcess(executable: cwebp, arguments: arguments + [png.path, "-o", outputURL.path])
             return try Data(contentsOf: outputURL)
         }
 
@@ -447,11 +498,11 @@ private extension CompressionEngine {
     ) throws -> Data {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, uti, 1, nil) else {
-            throw CompressionError.commandFailed(ZipicL10n.text("无法创建导出目标", "Unable to create export destination"))
+            throw CompressionError.commandFailed(ZipicL10n.string("unable.to.create.export.destination"))
         }
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
-            throw CompressionError.commandFailed(ZipicL10n.text("图片导出未完成", "Image export did not finish"))
+            throw CompressionError.commandFailed(ZipicL10n.string("image.export.did.not.finish"))
         }
         return output as Data
     }
@@ -470,7 +521,7 @@ private extension CompressionEngine {
             bytesPerRow: 0,
             space: colorSpace,
             bitmapInfo: bitmapInfo.rawValue
-        ) else { throw CompressionError.commandFailed(ZipicL10n.text("无法创建图像画布", "Cannot create image canvas")) }
+        ) else { throw CompressionError.commandFailed(ZipicL10n.string("cannot.create.image.canvas")) }
 
         if flattenAlpha {
             context.setFillColor(NSColor.white.cgColor)
@@ -479,7 +530,7 @@ private extension CompressionEngine {
 
         context.interpolationQuality = .high
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let result = context.makeImage() else { throw CompressionError.commandFailed(ZipicL10n.text("图像渲染失败", "Image rendering failed")) }
+        guard let result = context.makeImage() else { throw CompressionError.commandFailed(ZipicL10n.string("image.rendering.failed")) }
         return result
     }
 
@@ -677,7 +728,7 @@ extension CompressionEngine {
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else {
                 let message = String(decoding: diagnostic, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw CompressionError.commandFailed(message.isEmpty ? ZipicL10n.text("编码器执行失败", "Encoder failed") : message)
+                throw CompressionError.encoderExit(process.terminationStatus, message)
             }
         } onCancel: {
             control.cancel()
@@ -762,7 +813,7 @@ private extension CompressionEngine {
         let limit = targetLimit(settings)
         func notes(_ extra: [String], bytes: Int64) -> String? {
             var details = initialNotes + extra
-            if let limit, bytes > limit { details.append(ZipicL10n.text("未达到目标大小", "Target size was not reached")) }
+            if let limit, bytes > limit { details.append(ZipicL10n.string("target.size.was.not.reached")) }
             return details.isEmpty ? nil : details.joined(separator: " · ")
         }
         if sameFormat && sameDimensions && notSmaller {
@@ -770,12 +821,12 @@ private extension CompressionEngine {
             // the result of an earlier run. Report the file that actually remains.
             let live = try await inspectImage(at: original)
             guard let liveCodec = OutputCodec(rawValue: live.sourceFormat.rawValue) else {
-                throw CompressionError.commandFailed(ZipicL10n.text("原图已变化，未写入", "Original changed; nothing was written"))
+                throw CompressionError.commandFailed(ZipicL10n.string("original.changed.nothing.was.written"))
             }
             try Task.checkCancellation()
             return CompressionResult(sourceURL: original, destinationURL: original, originalSize: metadata.fileSize,
                                      outputSize: live.fileSize, pixelWidth: live.pixelWidth, pixelHeight: live.pixelHeight,
-                                     codec: liveCodec, note: notes([ZipicL10n.text("未减小，保留现有文件", "No smaller result; kept existing file")], bytes: live.fileSize),
+                                     codec: liveCodec, note: notes([ZipicL10n.string("no.smaller.result.kept.existing.file")], bytes: live.fileSize),
                                      didWriteOutput: false)
         }
 
@@ -783,9 +834,9 @@ private extension CompressionEngine {
         let inPlace = settings.saveMode == .overwriteOriginal && sameFormat && safeExtension && !notSmaller
         var extra: [String] = []
         if notSmaller && !sameDimensions {
-            extra.append(ZipicL10n.text("尺寸已调整，另存副本", "Resized into a separate copy"))
+            extra.append(ZipicL10n.string("resized.into.a.separate.copy"))
         } else if !inPlace && settings.saveMode == .overwriteOriginal {
-            extra.append(ZipicL10n.text("另存副本，原图未修改", "Saved a separate copy; original unchanged"))
+            extra.append(ZipicL10n.string("saved.a.separate.copy.original.unchanged"))
         }
         let dir: URL
         if settings.saveMode == .customFolder {

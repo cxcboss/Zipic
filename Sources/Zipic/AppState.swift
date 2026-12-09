@@ -69,7 +69,7 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var jobs: [CompressionItem] = []
-    @Published var showExtendedSettings = false
+    @Published var showExtendedSettings = true
     @Published private(set) var isCompressing = false
     @Published private(set) var isStopping = false
     @Published private(set) var isRestoring = false
@@ -335,6 +335,7 @@ final class AppState: ObservableObject {
 
     func openImporter() {
         let panel = NSOpenPanel()
+        panel.prompt = AppStrings.addImages
         panel.title = AppStrings.addImagesPanelTitle
         panel.allowedContentTypes = Self.supportedContentTypes
         panel.allowsMultipleSelection = true
@@ -343,6 +344,7 @@ final class AppState: ObservableObject {
     }
     func chooseCustomFolder() {
         let panel = NSOpenPanel()
+        panel.prompt = AppStrings.chooseFolder
         panel.title = AppStrings.chooseOutputFolderTitle
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

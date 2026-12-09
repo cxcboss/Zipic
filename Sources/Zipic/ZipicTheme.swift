@@ -2,7 +2,7 @@ import SwiftUI
 
 enum ZipicTheme {
     enum Space {
-        static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 24
+        static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, page: CGFloat = 20, xl: CGFloat = 24, xxl: CGFloat = 32
     }
     enum Radius { static let sm: CGFloat = 6, md: CGFloat = 10, lg: CGFloat = 14 }
     enum TypeScale {

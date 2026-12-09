@@ -37,6 +37,9 @@ cp "$SOURCE_ICON_PATH" "$RESOURCES_DIR/$ICON_NAME.icns"
 if [[ -d "$LOCALIZATION_SOURCE_DIR" ]]; then
   cp -R "$LOCALIZATION_SOURCE_DIR"/. "$RESOURCES_DIR/"
 fi
+for lang in en zh-Hans zh-Hant; do
+  cp "$ROOT_DIR/Sources/TuyaCore/Resources/$lang.lproj/Localizable.strings" "$RESOURCES_DIR/$lang.lproj/"
+done
 chmod +x "$EXECUTABLE_PATH"
 
 cat > "$INFO_PLIST" <<EOF
@@ -45,7 +48,9 @@ cat > "$INFO_PLIST" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>zh-Hans</string><string>zh-Hant</string><string>en</string></array>
     <key>CFBundleDisplayName</key>
     <string>$APP_NAME</string>
     <key>CFBundleExecutable</key>
