@@ -2,380 +2,244 @@ import AppKit
 import SwiftUI
 import TuyaCore
 
+private typealias S = ZipicTheme.Space
+private typealias T = ZipicTheme.TypeScale
+
 struct MainWindowView: View {
     @ObservedObject var state: AppState
-    @State private var isDropTarget = false
+    @State private var dropTarget = false
 
     var body: some View {
         VStack(spacing: 0) {
-            contentArea
+            actions
             Divider()
-            actionBar
-            Divider()
-            settingsArea
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .dropDestination(for: URL.self) { items, _ in
-            state.importFiles(with: items)
-            return true
-        } isTargeted: { targeted in
-            isDropTarget = targeted
-        }
-        .alert(AppStrings.alertTitle, isPresented: Binding(
-            get: { state.alertMessage != nil },
-            set: { if !$0 { state.alertMessage = nil } }
-        )) {
-            Button(AppStrings.ok, role: .cancel) {
-                state.alertMessage = nil
-            }
-        } message: {
-            Text(state.alertMessage ?? "")
-        }
-    }
-
-    private var contentArea: some View {
-        ZStack {
-            if state.jobs.isEmpty {
-                EmptyDropZone(isTargeted: isDropTarget, subtitle: state.summaryText)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(state.jobs) { item in
-                            JobRowView(item: item, onReveal: {
-                                state.revealOutput(of: item)
-                            })
-                        }
-                    }
-                    .padding(20)
-                }
-                .overlay(alignment: .center) {
-                    if isDropTarget {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.1))
-                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [10, 10]))
-                            .padding(32)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var actionBar: some View {
-        HStack(spacing: 18) {
-            Button {
-                state.openImporter()
-            } label: {
-                Label(AppStrings.addImages, systemImage: "plus.square")
-                    .font(.system(size: 15, weight: .medium))
-            }
-            .buttonStyle(.link)
-
-            Text(state.summaryText)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Button(AppStrings.clearList) {
-                state.clearJobs()
-            }
-            .disabled(state.jobs.isEmpty || state.isCompressing)
-
-            Button(state.isCompressing ? AppStrings.compressing : AppStrings.recompress) {
-                state.recompressAll()
-            }
-            .disabled(state.jobs.isEmpty || state.isCompressing)
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-    }
-
-    private var settingsArea: some View {
-        VStack(spacing: 16) {
-            HStack(alignment: .top, spacing: 16) {
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 14) {
-                            LabeledInput(title: AppStrings.width, text: state.optionalIntBinding(\.maxWidth), placeholder: AppStrings.automatic)
-                            LabeledInput(title: AppStrings.height, text: state.optionalIntBinding(\.maxHeight), placeholder: AppStrings.automatic)
-                        }
-
-                        Toggle(AppStrings.keepAspectRatio, isOn: $state.settings.keepAspectRatio)
-                            .toggleStyle(.checkbox)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Label(AppStrings.resizeSection, systemImage: "aspectratio")
-                }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 14) {
-                        RadioRow(
-                            title: AppStrings.compressionMethod,
-                            options: CompressionMode.allCases,
-                            selection: $state.settings.compressionMode
-                        ) { mode in
-                            mode.displayName
-                        }
-
-                        if state.settings.compressionMode == .quality {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Slider(value: $state.settings.qualityLevel, in: 1...10, step: 1)
-                                HStack {
-                                    Text("1")
-                                    Spacer()
-                                    Text("\(Int(state.settings.qualityLevel))")
-                                        .font(.system(size: 13, weight: .medium))
-                                    Spacer()
-                                    Text("10")
-                                }
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            }
-                        } else {
-                            LabeledInput(title: AppStrings.targetSize, text: state.intBinding(\.targetSizeKB), placeholder: "KB", suffix: "KB")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Label(AppStrings.compressionSection, systemImage: "dial.medium")
-                }
-            }
-            .padding(.horizontal, 20)
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    state.showExtendedSettings.toggle()
-                }
-            } label: {
-                Label(state.showExtendedSettings ? AppStrings.collapseMore : AppStrings.expandMore, systemImage: state.showExtendedSettings ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 13))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-
-            if state.showExtendedSettings {
-                VStack(spacing: 16) {
-                    GroupBox {
-                        RadioRow(
-                            title: AppStrings.outputFormat,
-                            options: OutputFormat.allCases,
-                            selection: $state.settings.outputFormat
-                        ) { format in
-                            format.displayName
-                        }
-                    } label: {
-                        Label(AppStrings.outputSection, systemImage: "photo")
-                    }
-
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 12) {
-                            RadioRow(
-                                title: AppStrings.savePath,
-                                options: SaveMode.allCases,
-                                selection: $state.settings.saveMode
-                            ) { mode in
-                                mode.displayName
-                            }
-
-                            if state.settings.saveMode == .customFolder {
-                                HStack(spacing: 12) {
-                                    Text(state.settings.customDirectory?.path ?? AppStrings.outputFolderMissing)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 0)
-                                    Button(AppStrings.chooseFolder) {
-                                        state.chooseCustomFolder()
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(AppStrings.saveSection, systemImage: "folder")
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .padding(.top, 18)
-    }
-}
-
-private struct EmptyDropZone: View {
-    let isTargeted: Bool
-    let subtitle: String
-
-    var body: some View {
-        VStack(spacing: 22) {
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(
-                        isTargeted ? Color.accentColor : Color.secondary.opacity(0.45),
-                        style: StrokeStyle(lineWidth: 2, dash: [10, 10])
-                    )
-                    .frame(width: 170, height: 140)
-                Image(systemName: "photo.badge.plus")
-                    .font(.system(size: 60, weight: .light))
-                    .foregroundStyle(isTargeted ? Color.accentColor : Color.secondary)
+                if state.jobs.isEmpty {
+                    VStack(spacing: S.lg) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: ZipicTheme.thumb, weight: .light))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text(AppStrings.dropToCompress).font(T.title)
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: S.sm) {
+                            ForEach(state.jobs) { item in
+                                JobRow(item: item, canRestore: !state.isBusy, restore: { state.requestRestore(item) })
+                            }
+                        }
+                        .padding(S.lg)
+                    }
+                }
+                if dropTarget {
+                    RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg)
+                        .fill(ZipicTheme.accent.opacity(0.08))
+                        .strokeBorder(ZipicTheme.accent, style: .init(lineWidth: 2, dash: [8, 8]))
+                        .padding(S.sm)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            Text(AppStrings.dropToCompress)
-                .font(.system(size: 24, weight: .medium))
-            Text(subtitle)
-                .font(.system(size: 16))
-                .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            settings
+        }
+        .background(ZipicTheme.surface)
+        .tint(ZipicTheme.accent)
+        .dropDestination(for: URL.self) { urls, _ in
+            let images = urls.filter { $0.isFileURL && AppState.isSupportedFile($0) }
+            state.importFiles(with: images)
+            return !images.isEmpty
+        } isTargeted: { dropTarget = $0 }
+        .alert(item: $state.prompt) { action in
+            let cancel = Alert.Button.cancel(Text(AppStrings.cancel)) { state.prompt = nil }
+            @MainActor func confirm(_ label: String) -> Alert.Button {
+                .destructive(Text(label)) { state.confirm(action) }
+            }
+            switch action {
+            case .overwrite:
+                return Alert(title: Text(AppStrings.overwriteTitle), message: Text(AppStrings.overwriteDetail),
+                             primaryButton: confirm(AppStrings.overwrite), secondaryButton: cancel)
+            case .clearBackups:
+                return Alert(title: Text(AppStrings.clearTitle), message: Text(AppStrings.clearDetail),
+                             primaryButton: confirm(AppStrings.clearList), secondaryButton: cancel)
+            case .restore:
+                return Alert(title: Text(AppStrings.restoreTitle), primaryButton: confirm(AppStrings.restore), secondaryButton: cancel)
+            case let .notice(message):
+                return Alert(title: Text(AppStrings.alertTitle), message: Text(message), dismissButton: .default(Text(AppStrings.ok)))
+            }
         }
     }
-}
 
-private struct JobRowView: View {
-    @ObservedObject var item: CompressionItem
-    let onReveal: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            preview
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(item.sourceURL.lastPathComponent)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 12)
-                    Text(item.state.text)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(item.state.tint)
-                }
-
-                HStack(spacing: 18) {
-                    MetricLabel(title: AppStrings.metricDimensions, value: item.dimensionsText)
-                    MetricLabel(title: AppStrings.metricOriginal, value: item.originalSizeText)
-                    MetricLabel(title: AppStrings.metricOutput, value: item.outputSizeText)
-                    MetricLabel(title: AppStrings.metricResult, value: item.savedText)
-                }
-
-                Text(item.destinationText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+    private var actions: some View {
+        HStack(spacing: S.sm) {
+            Button(action: state.openImporter) { Label(AppStrings.addImages, systemImage: "plus") }
+                .keyboardShortcut("o")
+                .frame(minHeight: ZipicTheme.control)
+            Spacer(minLength: S.sm)
+            if !state.jobs.isEmpty {
+                Text(state.summaryText)
+                    .font(T.caption).monospacedDigit().foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .accessibilityLabel(state.isCompressing ? "\(AppStrings.processing) \(state.summaryText)" : state.summaryText)
+                if state.isCompressing {
+                    Button(state.isStopping ? AppStrings.stopping : AppStrings.stop, action: state.stop)
+                        .disabled(state.isStopping)
+                } else {
+                    Button(AppStrings.recompress, action: state.recompressAll)
+                        .disabled(state.isBusy)
+                }
+                Button(AppStrings.clearList, action: state.clearJobs).disabled(state.isBusy)
+            }
+        }
+        .controlSize(.large)
+        .padding(.horizontal, S.lg).padding(.vertical, S.sm)
+    }
 
+    private var settings: some View {
+        DisclosureGroup(isExpanded: $state.showExtendedSettings) {
+            VStack(alignment: .leading, spacing: S.sm) {
+                HStack(spacing: S.sm) {
+                    NativeChoice(title: AppStrings.compressionMethod, options: CompressionMode.allCases,
+                                 selection: state.setting(\.compressionMode), name: { $0.displayName })
+                    if state.settings.compressionMode == .quality {
+                        Slider(value: state.setting(\.qualityLevel), in: 1...10, step: 1)
+                            .accessibilityLabel(AppStrings.compressionMethod)
+                        Text("\(Int(state.settings.qualityLevel)) / 10").font(T.caption).monospacedDigit()
+                    } else {
+                        NumberField(title: AppStrings.targetSize, value: state.intBinding(\.targetSizeKB), unit: "KB")
+                    }
+                }
+                HStack(spacing: S.md) {
+                    NumberField(title: AppStrings.width, value: state.optionalIntBinding(\.maxWidth))
+                    NumberField(title: AppStrings.height, value: state.optionalIntBinding(\.maxHeight))
+                    Toggle(AppStrings.keepAspectRatio, isOn: state.setting(\.keepAspectRatio))
+                        .toggleStyle(.checkbox).fixedSize()
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: S.lg) {
+                    NativeChoice(title: AppStrings.outputFormat, options: OutputFormat.allCases,
+                                 selection: state.setting(\.outputFormat), name: { $0.displayName })
+                    NativeChoice(title: AppStrings.savePath, options: SaveMode.allCases,
+                                 selection: state.saveMode, name: { $0.displayName })
+                    Spacer(minLength: 0)
+                }
+                if state.settings.saveMode == .customFolder {
+                    HStack(spacing: S.sm) {
+                        Button(AppStrings.chooseFolder, action: state.chooseCustomFolder)
+                        if let directory = state.settings.customDirectory {
+                            Text(directory.path).font(T.caption).lineLimit(1)
+                                .truncationMode(.middle).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .font(T.body).padding(.top, S.sm)
+        } label: {
+            Label(AppStrings.settings, systemImage: "slider.horizontal.3").font(T.body)
+                .frame(minHeight: ZipicTheme.control)
+        }
+        .padding(.horizontal, S.lg).padding(.vertical, S.sm)
+    }
+}
+
+private struct JobRow: View {
+    @ObservedObject var item: CompressionItem
+    let canRestore: Bool
+    let restore: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: S.md) {
+            ZStack {
+                RoundedRectangle(cornerRadius: ZipicTheme.Radius.md).fill(ZipicTheme.surface)
+                if let preview = item.preview {
+                    Image(nsImage: preview).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "photo").font(T.heading).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: ZipicTheme.thumb, height: ZipicTheme.thumb)
+            .clipShape(RoundedRectangle(cornerRadius: ZipicTheme.Radius.md))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: S.sm) {
+                HStack(spacing: S.sm) {
+                    Text(item.sourceURL.lastPathComponent).font(T.heading)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Spacer(minLength: S.sm)
+                    Text(item.state.text).font(T.caption).foregroundStyle(item.state.tint).fixedSize()
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: S.sm, alignment: .leading)],
+                          alignment: .leading, spacing: S.xs) {
+                    metric(AppStrings.metricDimensions, item.dimensionsText)
+                    metric(AppStrings.metricOriginal, item.originalSizeText)
+                    metric(AppStrings.metricOutput, item.outputSizeText)
+                    metric(AppStrings.metricResult, item.savedText)
+                }
+                if let url = item.outputURL {
+                    HStack(spacing: S.sm) {
+                        Text(url.path).font(T.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .truncationMode(.middle).textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+                            Image(systemName: "folder").frame(minWidth: ZipicTheme.control, minHeight: ZipicTheme.control)
+                        }.buttonStyle(.borderless).accessibilityLabel(AppStrings.revealInFinder)
+                    }
+                }
                 if let note = item.noteText, !note.isEmpty {
-                    Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    Text(note).font(T.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-
-                if item.outputURL != nil {
-                    Button(AppStrings.revealInFinder, action: onReveal)
-                        .font(.system(size: 12))
-                        .buttonStyle(.link)
+                if case let .failed(reason) = item.state {
+                    Text(reason).font(T.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-
-                if case .failed(let message) = item.state {
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
+                if let point = item.restorePoint {
+                    Menu(AppStrings.originalFile) {
+                        Button(AppStrings.restore, action: restore).disabled(!canRestore || point.outputDigest == nil)
+                        Button(AppStrings.showBackup) { NSWorkspace.shared.activateFileViewerSelecting([point.backupURL]) }
+                    }.fixedSize().frame(minHeight: ZipicTheme.control)
                 }
             }
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .padding(S.md)
+        .background(ZipicTheme.card, in: RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg))
     }
 
-    @ViewBuilder
-    private var preview: some View {
-        Group {
-            if let preview = item.preview {
-                Image(nsImage: preview)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.secondary.opacity(0.08))
-                    Image(systemName: "photo")
-                        .font(.system(size: 22))
-                        .foregroundStyle(.secondary)
-                }
-            }
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: S.xs) {
+            Text(title).font(T.caption).foregroundStyle(.secondary)
+            Text(value).font(T.caption).monospacedDigit().textSelection(.enabled)
         }
-        .frame(width: 88, height: 88)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
-private struct MetricLabel: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 12, weight: .medium))
-        }
-    }
-}
-
-private struct LabeledInput: View {
-    let title: String
-    @Binding var text: String
-    let placeholder: String
-    var suffix: String?
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(title)
-                .font(.system(size: 14))
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 140)
-            if let suffix {
-                Text(suffix)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct RadioRow<Option: Hashable>: View {
+private struct NativeChoice<Option: Hashable>: View {
     let title: String
     let options: [Option]
     @Binding var selection: Option
-    let label: (Option) -> String
+    let name: (Option) -> String
 
     var body: some View {
-        HStack(alignment: .center, spacing: 18) {
+        Picker(title, selection: $selection) {
+            ForEach(options, id: \.self) { option in Text(name(option)).tag(option) }
+        }.pickerStyle(.menu).fixedSize().frame(minHeight: ZipicTheme.control)
+    }
+}
+
+private struct NumberField: View {
+    let title: String
+    @Binding var value: String
+    var unit: String?
+
+    var body: some View {
+        HStack(spacing: S.sm) {
             Text(title)
-                .font(.system(size: 14))
-                .frame(width: 72, alignment: .leading)
-
-            ForEach(options, id: \.self) { option in
-                Button {
-                    selection = option
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: selection == option ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(selection == option ? Color.accentColor : Color.secondary)
-                        Text(label(option))
-                            .foregroundStyle(.primary)
-                    }
-                    .font(.system(size: 14))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer(minLength: 0)
+            TextField(AppStrings.automatic, text: $value)
+                .accessibilityLabel(title).textFieldStyle(.roundedBorder).monospacedDigit()
+                .frame(minWidth: 48, idealWidth: 64, maxWidth: 88)
+            if let unit { Text(unit).font(T.caption).foregroundStyle(.secondary) }
         }
+        .frame(minHeight: ZipicTheme.control)
     }
 }

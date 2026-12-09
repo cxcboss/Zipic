@@ -69,6 +69,9 @@ public enum OutputCodec: String, Sendable {
     case gif
     case svg
     case webP
+    case tiff
+    case bmp
+    case heic
 
     public var fileExtension: String {
         switch self {
@@ -80,8 +83,10 @@ public enum OutputCodec: String, Sendable {
             return "gif"
         case .svg:
             return "svg"
-        case .webP:
-            return "webp"
+        case .webP: return "webp"
+        case .tiff: return "tiff"
+        case .bmp: return "bmp"
+        case .heic: return "heic"
         }
     }
 }
@@ -105,8 +110,8 @@ public struct CompressionSettings: Codable, Sendable {
         compressionMode: CompressionMode = .quality,
         qualityLevel: Double = 3,
         targetSizeKB: Int = 300,
-        outputFormat: OutputFormat = .webP,
-        saveMode: SaveMode = .overwriteOriginal,
+        outputFormat: OutputFormat = .original,
+        saveMode: SaveMode = .originalFolder,
         customDirectory: URL? = nil,
         outputSuffix: String = "-compressed"
     ) {
@@ -128,7 +133,12 @@ public struct CompressionRequest: Sendable {
     public var originalURL: URL
     public var settings: CompressionSettings
 
-    public init(inputURL: URL, originalURL: URL, settings: CompressionSettings) {
+    /// Re-check the live original immediately before voluntarily replacing it.
+    public var validateOverwrite: (@Sendable () throws -> Void)?
+
+    public init(inputURL: URL, originalURL: URL, settings: CompressionSettings,
+                validateOverwrite: (@Sendable () throws -> Void)? = nil) {
+        self.validateOverwrite = validateOverwrite
         self.inputURL = inputURL
         self.originalURL = originalURL
         self.settings = settings
@@ -166,6 +176,14 @@ public struct CompressionResult: Sendable {
     public let pixelHeight: Int
     public let codec: OutputCodec
     public let note: String?
+    public let didWriteOutput: Bool
+
+    /// Digest of the bytes installed by an intentional in-place operation.
+    public let writtenContentSHA256: Data?
+
+    public var didOverwriteOriginal: Bool {
+        didWriteOutput && destinationURL.standardizedFileURL == sourceURL.standardizedFileURL
+    }
 
     public var savedRatio: Double {
         guard originalSize > 0 else { return 0 }
@@ -180,7 +198,9 @@ public struct CompressionResult: Sendable {
         pixelWidth: Int,
         pixelHeight: Int,
         codec: OutputCodec,
-        note: String?
+        note: String?,
+        didWriteOutput: Bool = true,
+        writtenContentSHA256: Data? = nil
     ) {
         self.sourceURL = sourceURL
         self.destinationURL = destinationURL
@@ -190,6 +210,8 @@ public struct CompressionResult: Sendable {
         self.pixelHeight = pixelHeight
         self.codec = codec
         self.note = note
+        self.didWriteOutput = didWriteOutput
+        self.writtenContentSHA256 = writtenContentSHA256
     }
 }
 

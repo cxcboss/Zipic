@@ -8,14 +8,16 @@ Zipic 是一个使用 `SwiftUI + AppKit + ImageIO` 编写的原生 macOS 图片�
 
 ## 功能
 
-- 拖拽或手动选择图片后自动开始压缩
+- 拖拽或手动选择图片后自动开始压缩，持续添加文件也会排入同一队列，可停止或重试
 - 批量处理 `JPG / PNG / GIF / SVG / WebP / HEIC / TIFF / BMP`
 - 支持设置宽度、高度，并可保持原始宽高比
 - 支持按压缩强度或目标文件大小压缩
-- 支持输出为原格式、`WebP`、`PNG`、`JPG`
-- 支持输出到原文件夹、覆盖原文件、自定义文件夹
+- 默认原格式，支持转换为 `WebP`、`PNG`、`JPG`；HEIC/TIFF/BMP 原格式取决于系统编码器
+- 默认保留原图，在原目录另存；同名输出自动避让。覆盖原图须本次会话确认，可在当前列表恢复备份
 - 自动跟随系统浅色和深色模式
-- 使用逐张处理和会话级临时备份，避免批量任务时不必要的内存占用
+- 逐张处理，尺寸/大小结果真实显示；不变小的同尺寸同格式图片保留原文件
+- 矢量 SVG 仅调整根节点；GIF 保留动画，暂不转换 APNG、动画 WebP 及其他多页图片
+- 可选择 JPEG 铺白透明背景或原格式保留透明度；目标大小未达到时明确提示
 
 ## 图标
 
@@ -41,6 +43,7 @@ open .build/arm64-apple-macosx/debug/Zipic
 
 ```bash
 ./build_app.sh
+./scripts/verify_release.sh
 ```
 
 打包完成后会产出：
@@ -48,7 +51,7 @@ open .build/arm64-apple-macosx/debug/Zipic
 - `dist/Zipic.app`
 - `dist/Zipic-arm64.zip`
 
-仓库中已经提交了一个现成可用的 `arm64` 打包版本，方便直接下载验证。
+最新版的安装包与 SHA-256 校验文件均可从 [GitHub Releases](https://github.com/cxcboss/Zipic/releases) 下载。旧版本仍保留在 Releases 和 Git 历史中。
 
 ## 实现说明
 
@@ -67,4 +70,4 @@ open .build/arm64-apple-macosx/debug/Zipic
 
 ## 发布备注
 
-由于当前使用的是本地 ad-hoc 签名，若要面向更多机器分发，后续仍建议补充 Developer ID 签名和 notarization。现有 zip 包已验证可在本机解压后通过本地签名校验。
+由于当前使用的是本地 ad-hoc 签名，若要面向更多机器分发，后续仍建议补充 Developer ID 签名和 notarization。发布前对实际 zip 解压、版本、架构、资源、签名与 SHA-256 做验证。

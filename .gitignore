@@ -9,3 +9,6 @@ DerivedData/
 .netrc
 dist/*.app
 dist/.DS_Store
+
+dist/*.zip
+dist/*.zip.sha256

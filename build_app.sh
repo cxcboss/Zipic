@@ -3,7 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
-BUILD_DIR="$ROOT_DIR/.build/arm64-apple-macosx/release"
+VERSION="${ZIPIC_VERSION:-$(tr -d '\r\n' < "$ROOT_DIR/VERSION")}"
+if [[ ! "$VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
+  echo "Invalid version: $VERSION" >&2
+  exit 1
+fi
 PRODUCT_NAME="Zipic"
 APP_NAME="Zipic"
 ICON_NAME="AppIcon"
@@ -20,10 +24,13 @@ cd "$ROOT_DIR"
 
 "$ROOT_DIR/scripts/generate_icon.sh"
 
-rm -rf "$DIST_DIR"
+mkdir -p "$DIST_DIR"
+rm -rf "$APP_DIR"
+rm -f "$ZIP_PATH" "$ZIP_PATH.sha256"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
 
 swift build -c release --arch arm64
+BUILD_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 
 cp "$BUILD_DIR/$PRODUCT_NAME" "$EXECUTABLE_PATH"
 cp "$SOURCE_ICON_PATH" "$RESOURCES_DIR/$ICON_NAME.icns"
@@ -54,9 +61,9 @@ cat > "$INFO_PLIST" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$VERSION</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
@@ -80,5 +87,10 @@ codesign --force --deep --sign - "$APP_DIR" >/dev/null
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
 
+/usr/bin/plutil -lint "$INFO_PLIST" >/dev/null
+codesign --verify --deep --strict "$APP_DIR"
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256")
+
+echo "Version: $VERSION"
 echo "App: $APP_DIR"
 echo "Zip: $ZIP_PATH"

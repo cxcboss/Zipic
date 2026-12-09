@@ -25,6 +25,11 @@ let package = Package(
             name: "ZipicTests",
             dependencies: ["TuyaCore"],
             path: "Tests/ZipicTests"
+        ),
+        .testTarget(
+            name: "ZipicAppTests",
+            dependencies: ["Zipic", "TuyaCore"],
+            path: "Tests/ZipicAppTests"
         )
     ],
     swiftLanguageModes: [.v6]

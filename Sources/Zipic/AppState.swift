@@ -7,133 +7,330 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class CompressionItem: ObservableObject, Identifiable {
-    enum State {
-        case pending
-        case processing
-        case completed
-        case failed(String)
+    enum State: Equatable {
+        case pending, processing, completed, kept, cancelled, restored, failed(String)
 
         var text: String {
             switch self {
-            case .pending:
-                return AppStrings.pending
-            case .processing:
-                return AppStrings.processing
-            case .completed:
-                return AppStrings.completed
-            case .failed:
-                return AppStrings.failed
+            case .pending: AppStrings.pending
+            case .processing: AppStrings.processing
+            case .completed: AppStrings.completed
+            case .kept: AppStrings.kept
+            case .cancelled: AppStrings.cancelled
+            case .restored: AppStrings.restored
+            case .failed: AppStrings.failed
             }
         }
-
         var tint: Color {
             switch self {
-            case .pending:
-                return .secondary
-            case .processing:
-                return .accentColor
-            case .completed:
-                return .green
-            case .failed:
-                return .red
+            case .processing: .accentColor
+            case .completed, .restored: .green
+            case .failed: .red
+            default: .secondary
             }
         }
     }
 
     let id = UUID()
     let sourceURL: URL
-    var backupURL: URL?
+    @Published fileprivate(set) var restorePoint: RestorePoint?
+    @Published fileprivate(set) var preview: NSImage?
+    @Published fileprivate(set) var dimensionsText = "—"
+    @Published fileprivate(set) var originalSizeText = "—"
+    @Published fileprivate(set) var outputSizeText = "—"
+    @Published fileprivate(set) var savedText = "—"
+    @Published fileprivate(set) var noteText: String?
+    @Published fileprivate(set) var state: State = .pending
+    @Published fileprivate(set) var outputURL: URL?
 
-    @Published var preview: NSImage?
-    @Published var dimensionsText = "--"
-    @Published var originalSizeText = "--"
-    @Published var outputSizeText = "--"
-    @Published var savedText = "--"
-    @Published var destinationText = AppStrings.outputPending
-    @Published var noteText: String?
-    @Published var state: State = .pending
-    @Published var outputURL: URL?
-
-    init(sourceURL: URL) {
-        self.sourceURL = sourceURL
-    }
+    init(sourceURL: URL) { self.sourceURL = sourceURL }
 }
 
 @MainActor
 final class AppState: ObservableObject {
-    @Published var settings: CompressionSettings {
-        didSet { persistSettings() }
-    }
-    @Published var jobs: [CompressionItem] = []
-    @Published var showExtendedSettings = true
-    @Published var isCompressing = false
-    @Published var alertMessage: String?
+    enum Prompt: Identifiable {
+        case overwrite, clearBackups, restore(UUID), notice(String)
 
-    private let settingsKey = "Zipic.Settings"
-    private let byteFormatter: ByteCountFormatter
-    private let backupDirectory: URL
-    private var compressionRunID = UUID()
-
-    init() {
-        self.byteFormatter = ByteCountFormatter()
-        self.byteFormatter.countStyle = .file
-        self.byteFormatter.allowedUnits = [.useKB, .useMB]
-
-        let workingDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("ZipicSession-\(UUID().uuidString)", isDirectory: true)
-        self.backupDirectory = workingDirectory
-        try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
-
-        if let data = UserDefaults.standard.data(forKey: settingsKey),
-           let saved = try? JSONDecoder().decode(CompressionSettings.self, from: data) {
-            self.settings = saved
-        } else {
-            self.settings = CompressionSettings()
+        var id: String {
+            switch self {
+            case .overwrite: "overwrite"
+            case .clearBackups: "clear"
+            case let .restore(id): "restore-\(id)"
+            case let .notice(text): "notice-\(text)"
+            }
         }
+    }
+
+    typealias Preview = @Sendable (URL) async -> NSImage?
+    static let settingsKey = "Zipic.Settings"
+    @Published private(set) var settings: CompressionSettings {
+        didSet {
+            Self.persist(settings, to: defaults)
+        }
+    }
+    @Published private(set) var jobs: [CompressionItem] = []
+    @Published var showExtendedSettings = false
+    @Published private(set) var isCompressing = false
+    @Published private(set) var isStopping = false
+    @Published private(set) var isRestoring = false
+    @Published private(set) var finishedCount = 0
+    @Published private(set) var batchCount = 0
+    @Published var prompt: Prompt?
+
+    private struct Entry {
+        let item: CompressionItem
+        let settings: CompressionSettings
+    }
+    private var queue: [Entry] = []
+    private var cursor = 0
+    private var previewQueue: [CompressionItem] = []
+    private var previewCursor = 0
+    private var previewsRunning = false
+    private var worker: Task<WorkOutcome, Error>?
+    private let defaults: UserDefaults
+    private let formatter = ByteCountFormatter()
+    private let directory: URL
+    private let compressor: SessionBackup.Compressor
+    private let previewLoader: Preview
+
+    init(defaults: UserDefaults = .standard, temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+         compressor: @escaping SessionBackup.Compressor = { try await CompressionEngine.compress($0) },
+         preview: @escaping Preview = { await CompressionEngine.loadPreview(at: $0) }) {
+        self.defaults = defaults
+        self.compressor = compressor
+        self.previewLoader = preview
+        self.directory = temporaryDirectory.appendingPathComponent("ZipicSession-\(UUID().uuidString)", isDirectory: true)
+        self.formatter.countStyle = .file
+        var initial = defaults.data(forKey: Self.settingsKey)
+            .flatMap { try? JSONDecoder().decode(CompressionSettings.self, from: $0) } ?? CompressionSettings()
+        // Migrate v1.0.1 without silently arming its destructive preference.
+        if initial.saveMode == .overwriteOriginal {
+            initial.saveMode = .originalFolder
+            Self.persist(initial, to: defaults)
+        }
+        self.settings = initial
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: backupDirectory)
+        let directory = directory
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: directory) }
     }
 
+    private static func persist(_ settings: CompressionSettings, to defaults: UserDefaults) {
+        var safe = settings
+        if safe.saveMode == .overwriteOriginal { safe.saveMode = .originalFolder }
+        guard let data = try? JSONEncoder().encode(safe) else { return }
+        defaults.set(data, forKey: settingsKey)
+    }
+
+    var isBusy: Bool { isCompressing || isRestoring }
     var summaryText: String {
-        if jobs.isEmpty {
-            return ZipicL10n.dropFormats
-        }
-        if isCompressing {
-            return ZipicL10n.memoryMessage
-        }
+        if isRestoring { return AppStrings.restoring }
+        if isCompressing { return AppStrings.progress(finishedCount, batchCount) }
         return ZipicL10n.imageCount(jobs.count)
     }
 
-    func importFiles(with urls: [URL]) {
-        let supported = urls.filter { Self.isSupportedFile($0) }
-        guard !supported.isEmpty else { return }
-
-        var newItems: [CompressionItem] = []
-        for url in supported {
-            if jobs.contains(where: { $0.sourceURL.standardizedFileURL == url.standardizedFileURL }) {
-                continue
-            }
-
-            let item = CompressionItem(sourceURL: url)
-            jobs.append(item)
-            newItems.append(item)
-            Task { await loadPreviewAndMetadata(for: item) }
+    func setting<Value>(_ key: WritableKeyPath<CompressionSettings, Value>) -> Binding<Value> {
+        Binding(get: { self.settings[keyPath: key] }, set: { self.settings[keyPath: key] = $0 })
+    }
+    var saveMode: Binding<SaveMode> {
+        Binding(get: { self.settings.saveMode }, set: { self.requestSaveMode($0) })
+    }
+    func requestSaveMode(_ mode: SaveMode) {
+        guard mode != settings.saveMode else { return }
+        if mode == .overwriteOriginal { prompt = .overwrite } else { settings.saveMode = mode }
+    }
+    func confirm(_ action: Prompt) {
+        prompt = nil
+        switch action {
+        case .overwrite: settings.saveMode = .overwriteOriginal
+        case .clearBackups: discardJobs()
+        case let .restore(id):
+            if let item = jobs.first(where: { $0.id == id }) { restore(item) }
+        case .notice: break
         }
+    }
 
-        guard !newItems.isEmpty else { return }
-        compress(items: newItems)
+    func importFiles(with urls: [URL]) {
+        var known = Set(jobs.map { $0.sourceURL.standardizedFileURL })
+        let items = urls.filter { $0.isFileURL && Self.isSupportedFile($0) && known.insert($0.standardizedFileURL).inserted }
+            .map { CompressionItem(sourceURL: $0) }
+        guard !items.isEmpty else { return }
+        jobs += items
+        queuePreviews(items)
+        enqueue(items)
+    }
+
+    // One best-effort thumbnail at a time. Quick Look may wait on a system
+    // extension, but that must never hold up compression or cancellation.
+    private func queuePreviews(_ items: [CompressionItem]) {
+        previewQueue += items
+        guard !previewsRunning else { return }
+        previewsRunning = true
+        let loader = previewLoader
+        Task { [weak self] in
+            while let next = self?.takePreview() {
+                let url = next.restorePoint?.backupURL ?? next.sourceURL
+                let image = await Task.detached(priority: .utility) { await loader(url) }.value
+                // Only the thumbnail changes; input/output metrics are owned by the queue.
+                next.preview = image
+            }
+        }
+    }
+
+    private func takePreview() -> CompressionItem? {
+        guard previewCursor < previewQueue.count else {
+            previewQueue.removeAll()
+            previewCursor = 0
+            previewsRunning = false
+            return nil
+        }
+        defer { previewCursor += 1 }
+        return previewQueue[previewCursor]
     }
 
     func clearJobs() {
-        compressionRunID = UUID()
+        guard !isBusy else { return }
+        if jobs.contains(where: { $0.restorePoint != nil }) { prompt = .clearBackups }
+        else { discardJobs() }
+    }
+    private func discardJobs() {
+        guard !isBusy else { return }
+        let backups = jobs.compactMap { $0.restorePoint?.backupURL }
         jobs.removeAll()
-        isCompressing = false
+        previewQueue.removeAll()
+        previewCursor = 0
+        finishedCount = 0
+        batchCount = 0
+        Task.detached(priority: .utility) { for backup in backups { try? FileManager.default.removeItem(at: backup) } }
     }
 
     func recompressAll() {
-        guard !jobs.isEmpty else { return }
-        compress(items: jobs)
+        guard !isBusy, !jobs.isEmpty else { return }
+        enqueue(jobs)
+    }
+
+    private func enqueue(_ items: [CompressionItem]) {
+        if !isCompressing && queue.isEmpty { finishedCount = 0; batchCount = 0 }
+        let snapshot = settings
+        for item in items {
+            item.state = .pending
+            item.outputURL = nil
+            item.outputSizeText = "—"
+            item.savedText = "—"
+            item.noteText = nil
+            queue.append(.init(item: item, settings: snapshot))
+        }
+        batchCount += items.count
+        startQueueIfReady()
+    }
+
+    private func startQueueIfReady() {
+        guard !isBusy, cursor < queue.count else { return }
+        isCompressing = true
+        Task { await drain() }
+    }
+
+    func stop() {
+        guard isCompressing else { return }
+        for entry in queue.dropFirst(cursor) { entry.item.state = .cancelled }
+        queue.removeAll()
+        cursor = 0
+        isStopping = true
+        worker?.cancel()
+    }
+
+    private func drain() async {
+        while cursor < queue.count {
+            let entry = queue[cursor]
+            cursor += 1
+            let item = entry.item
+            let url = item.sourceURL
+            let previous = item.restorePoint
+            let snapshot = entry.settings
+            item.state = .processing
+            isStopping = false
+            let task = Task.detached(priority: .userInitiated) { [directory, compressor] in
+                try Task.checkCancellation()
+                let original = previous?.backupURL ?? url
+                let metadata = try? await CompressionEngine.inspectImage(at: original)
+                try Task.checkCancellation()
+                await self.showInput(metadata: metadata, for: item)
+                return try await SessionBackup.process(url: url, settings: snapshot, directory: directory,
+                                                       previous: previous, compressor: compressor)
+            }
+            worker = task
+            do {
+                let outcome = try await task.value
+                apply(outcome, to: item)
+                finishedCount += 1
+            } catch is CancellationError {
+                item.state = .cancelled
+            } catch {
+                item.state = .failed(error.localizedDescription)
+                finishedCount += 1
+            }
+            worker = nil
+        }
+        cursor = 0
+        queue.removeAll(keepingCapacity: false)
+        isStopping = false
+        isCompressing = false
+    }
+
+    private func showInput(metadata: ImageMetadata?, for item: CompressionItem) {
+        // This stage is awaited before encoding; it cannot replace output dimensions later.
+        item.dimensionsText = metadata.map { dimensions($0.pixelWidth, $0.pixelHeight) } ?? "—"
+        item.originalSizeText = metadata.map { formatter.string(fromByteCount: $0.fileSize) } ?? "—"
+    }
+    private func dimensions(_ width: Int, _ height: Int) -> String {
+        width > 0 && height > 0 ? "\(width) × \(height)" : "—"
+    }
+    private func apply(_ outcome: WorkOutcome, to item: CompressionItem) {
+        let result = outcome.result
+        item.restorePoint = outcome.restorePoint
+        item.outputURL = result.destinationURL
+        item.originalSizeText = formatter.string(fromByteCount: result.originalSize)
+        item.outputSizeText = formatter.string(fromByteCount: result.outputSize)
+        item.savedText = AppStrings.sizeChange(original: result.originalSize, output: result.outputSize)
+        item.noteText = result.note
+        item.dimensionsText = dimensions(result.pixelWidth, result.pixelHeight)
+        item.state = result.didWriteOutput ? .completed : .kept
+    }
+
+    func requestRestore(_ item: CompressionItem) {
+        guard !isBusy, item.restorePoint != nil else { return }
+        prompt = .restore(item.id)
+    }
+    private func restore(_ item: CompressionItem) {
+        guard !isBusy, let point = item.restorePoint else { return }
+        isRestoring = true
+        let url = item.sourceURL
+        Task {
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try SessionBackup.restore(point, to: url)
+                    try? FileManager.default.removeItem(at: point.backupURL)
+                }.value
+                item.restorePoint = nil
+                item.outputURL = url
+                item.outputSizeText = "—"
+                item.savedText = "—"
+                item.noteText = nil
+                let original = try? await CompressionEngine.inspectImage(at: url)
+                if let original {
+                    item.originalSizeText = formatter.string(fromByteCount: original.fileSize)
+                    item.dimensionsText = dimensions(original.pixelWidth, original.pixelHeight)
+                } else {
+                    item.dimensionsText = "—"
+                }
+                item.state = .restored
+            } catch {
+                prompt = .notice(error.localizedDescription)
+            }
+            isRestoring = false
+            startQueueIfReady() // imports made during the restore remain queued
+        }
     }
 
     func openImporter() {
@@ -142,162 +339,30 @@ final class AppState: ObservableObject {
         panel.allowedContentTypes = Self.supportedContentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-
-        if panel.runModal() == .OK {
-            importFiles(with: panel.urls)
-        }
+        if panel.runModal() == .OK { importFiles(with: panel.urls) }
     }
-
     func chooseCustomFolder() {
         let panel = NSOpenPanel()
         panel.title = AppStrings.chooseOutputFolderTitle
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-
-        if panel.runModal() == .OK {
-            settings.customDirectory = panel.url
-        }
+        if panel.runModal() == .OK { settings.customDirectory = panel.url }
     }
 
-    func revealOutput(of item: CompressionItem) {
-        guard let outputURL = item.outputURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+    func optionalIntBinding(_ key: WritableKeyPath<CompressionSettings, Int?>) -> Binding<String> {
+        Binding(get: { self.settings[keyPath: key].map(String.init) ?? "" }, set: { text in
+            if text.isEmpty { self.settings[keyPath: key] = nil }
+            else if let n = Int(text), n > 0 { self.settings[keyPath: key] = n }
+        })
     }
-
-    func optionalIntBinding(_ keyPath: WritableKeyPath<CompressionSettings, Int?>) -> Binding<String> {
-        Binding(
-            get: {
-                guard let value = self.settings[keyPath: keyPath] else { return "" }
-                return String(value)
-            },
-            set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.settings[keyPath: keyPath] = Int(trimmed)
-            }
-        )
-    }
-
-    func intBinding(_ keyPath: WritableKeyPath<CompressionSettings, Int>) -> Binding<String> {
-        Binding(
-            get: { String(self.settings[keyPath: keyPath]) },
-            set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.settings[keyPath: keyPath] = max(1, Int(trimmed) ?? self.settings[keyPath: keyPath])
-            }
-        )
-    }
-
-    private func compress(items: [CompressionItem]) {
-        let runID = UUID()
-        compressionRunID = runID
-        isCompressing = true
-
-        for item in items {
-            item.state = .pending
-            item.outputURL = nil
-            item.destinationText = AppStrings.outputPending
-            item.outputSizeText = "--"
-            item.savedText = "--"
-            item.noteText = nil
-        }
-
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-
-            for item in items {
-                let shouldContinue = await MainActor.run { self.compressionRunID == runID }
-                guard shouldContinue else { return }
-
-                await MainActor.run {
-                    item.state = .processing
-                }
-
-                do {
-                    let inputURL = try await self.prepareInputURL(for: item)
-                    let request = CompressionRequest(
-                        inputURL: inputURL,
-                        originalURL: item.sourceURL,
-                        settings: await MainActor.run { self.settings }
-                    )
-                    let result = try await CompressionEngine.compress(request)
-
-                    let stillValid = await MainActor.run { self.compressionRunID == runID }
-                    guard stillValid else { return }
-
-                    await MainActor.run {
-                        item.outputURL = result.destinationURL
-                        item.destinationText = result.destinationURL.path
-                        item.outputSizeText = self.byteFormatter.string(fromByteCount: result.outputSize)
-                        item.savedText = ZipicL10n.savings(Int(max(0, result.savedRatio * 100).rounded()))
-                        item.noteText = result.note
-                        item.dimensionsText = "\(result.pixelWidth) × \(result.pixelHeight)"
-                        item.state = .completed
-                    }
-                } catch {
-                    let stillValid = await MainActor.run { self.compressionRunID == runID }
-                    guard stillValid else { return }
-
-                    await MainActor.run {
-                        item.state = .failed(error.localizedDescription)
-                        item.noteText = error.localizedDescription
-                        self.alertMessage = error.localizedDescription
-                    }
-                }
-            }
-
-            await MainActor.run {
-                if self.compressionRunID == runID {
-                    self.isCompressing = false
-                }
-            }
-        }
-    }
-
-    private func prepareInputURL(for item: CompressionItem) async throws -> URL {
-        if settings.saveMode != .overwriteOriginal {
-            return item.sourceURL
-        }
-
-        if let backupURL = item.backupURL, FileManager.default.fileExists(atPath: backupURL.path) {
-            return backupURL
-        }
-
-        let backupURL = backupDirectory.appendingPathComponent("\(item.id.uuidString)-\(item.sourceURL.lastPathComponent)")
-        if !FileManager.default.fileExists(atPath: backupURL.path) {
-            try FileManager.default.copyItem(at: item.sourceURL, to: backupURL)
-        }
-        item.backupURL = backupURL
-        return backupURL
-    }
-
-    private func loadPreviewAndMetadata(for item: CompressionItem) async {
-        async let preview = CompressionEngine.loadPreview(at: item.sourceURL)
-        async let metadata = CompressionEngine.inspectImage(at: item.sourceURL)
-
-        let loadedPreview = await preview
-        let loadedMetadata = try? await metadata
-
-        await MainActor.run {
-            item.preview = loadedPreview
-            if let loadedMetadata {
-                item.dimensionsText = "\(loadedMetadata.pixelWidth) × \(loadedMetadata.pixelHeight)"
-                item.originalSizeText = self.byteFormatter.string(fromByteCount: loadedMetadata.fileSize)
-            }
-        }
-    }
-
-    private func persistSettings() {
-        guard let data = try? JSONEncoder().encode(settings) else { return }
-        UserDefaults.standard.set(data, forKey: settingsKey)
+    func intBinding(_ key: WritableKeyPath<CompressionSettings, Int>) -> Binding<String> {
+        Binding(get: { String(self.settings[keyPath: key]) }, set: { text in
+            if let n = Int(text), n > 0 { self.settings[keyPath: key] = n }
+        })
     }
 
     static let supportedExtensions = ["jpg", "jpeg", "png", "gif", "svg", "webp", "heic", "heif", "tiff", "tif", "bmp"]
-    static let supportedContentTypes: [UTType] = supportedExtensions.compactMap { UTType(filenameExtension: $0) }
-
-    static func isSupportedFile(_ url: URL) -> Bool {
-        supportedExtensions.contains(url.pathExtension.lowercased())
-    }
+    static let supportedContentTypes = supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+    static func isSupportedFile(_ url: URL) -> Bool { supportedExtensions.contains(url.pathExtension.lowercased()) }
 }

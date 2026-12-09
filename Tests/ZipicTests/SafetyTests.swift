@@ -1,0 +1,297 @@
+import CoreGraphics
+import CryptoKit
+import Foundation
+import ImageIO
+import Testing
+@testable import TuyaCore
+
+private struct Fixture {
+    let dir: URL
+    init() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("Zipic-fixture-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    }
+    func url(_ name: String) -> URL { dir.appendingPathComponent(name) }
+    func remove() { try? FileManager.default.removeItem(at: dir) }
+    var files: Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []) }
+}
+
+private func raster(_ width: Int = 96, _ height: Int = 64, reversed: Bool = false) throws -> CGImage {
+    let c = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    for x in 0..<width {
+        let red = (x < width / 2) != reversed
+        c.setFillColor(red: red ? 1 : 0, green: 0, blue: red ? 0 : 1, alpha: 1)
+        c.fill(CGRect(x: x, y: 0, width: 1, height: height))
+    }
+    return try #require(c.makeImage())
+}
+
+private func imageData(_ type: String, orientation: Int = 1, frames: Int = 1) throws -> Data {
+    let bytes = NSMutableData()
+    let dest = try #require(CGImageDestinationCreateWithData(bytes, type as CFString, frames, nil))
+    if type == "com.compuserve.gif" {
+        CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 3]] as CFDictionary)
+    }
+    for index in 0..<frames {
+        var props: [CFString: Any] = [kCGImagePropertyOrientation: orientation]
+        if type == "com.compuserve.gif" {
+            props[kCGImagePropertyGIFDictionary] = [kCGImagePropertyGIFDelayTime: index == 0 ? 0.12 : 0.34]
+        }
+        CGImageDestinationAddImage(dest, try raster(reversed: index % 2 != 0), props as CFDictionary)
+    }
+    try #require(CGImageDestinationFinalize(dest))
+    return bytes as Data
+}
+
+private func run(_ url: URL, _ options: CompressionSettings = CompressionSettings()) async throws -> CompressionResult {
+    try await CompressionEngine.compress(CompressionRequest(inputURL: url, originalURL: url, settings: options))
+}
+
+private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
+    let pixel = try #require(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+    var rgba = [UInt8](repeating: 0, count: 4)
+    try rgba.withUnsafeMutableBytes { ptr in
+        let c = try #require(CGContext(data: ptr.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                             bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+    return Int(rgba[0]) > Int(rgba[2]) + 60
+}
+
+@Test func copiesDoNotClobberEvenAcrossConcurrentFormatChanges() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("photo.jpg"), original = try imageData("public.jpeg"), sentinel = Data("untouched".utf8)
+    try original.write(to: input)
+    try sentinel.write(to: f.url("photo.png"))
+    let paths = try await withThrowingTaskGroup(of: URL.self, returning: [URL].self) { group in
+        for _ in 1...8 { group.addTask { try await run(input, .init(outputFormat: .png, saveMode: .overwriteOriginal)).destinationURL } }
+        var result = [URL]()
+        for try await path in group { result.append(path) }
+        return result
+    }
+    #expect(Set(paths).count == 8)
+    #expect(Set(paths.map(\.lastPathComponent)) == Set((2...9).map { "photo-\($0).png" }))
+    #expect(try Data(contentsOf: input) == original)
+    #expect(try Data(contentsOf: f.url("photo.png")) == sentinel)
+    #expect(f.files.count == 10)
+}
+
+@Test func exactNoGainLeavesSourceAloneAndRetryReportsRealDestination() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("source.svg")
+    let original = Data("<svg width='80' height='40'/>".utf8); try original.write(to: input)
+    for mode in [SaveMode.originalFolder, .overwriteOriginal] {
+        let result = try await run(input, .init(saveMode: mode))
+        #expect(!result.didWriteOutput && !result.didOverwriteOriginal)
+        #expect(result.savedRatio == 0 && result.outputSize == original.count && result.destinationURL == input)
+        #expect(try Data(contentsOf: input) == original)
+    }
+    #expect(f.files == ["source.svg"])
+    let backup = f.url("backup.svg"); try original.write(to: backup)
+    let live = Data("<svg width='10' height='5'/>".utf8); try live.write(to: input)
+    let retry = try await CompressionEngine.compress(.init(inputURL: backup, originalURL: input, settings: .init(saveMode: .overwriteOriginal)))
+    #expect(!retry.didWriteOutput && retry.pixelWidth == 10 && retry.pixelHeight == 5)
+    #expect(retry.outputSize == live.count && retry.originalSize == original.count)
+}
+
+@Test func svgRootOnlyAndLargerResizeBecomesAnExplicitCopy() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("art.svg")
+    let inside = "<g><rect width='80' height='20' stroke-width='4'/><svg width='9' height='8'/><text>A  B<tspan>C</tspan> <tspan>D</tspan></text><style><![CDATA[ /*  width='44'  */ ]]></style></g>"
+    let svg = "<svg width='100' height='80'>"+inside+"</svg>"
+    try Data(svg.utf8).write(to: input)
+    let result = try await run(input, .init(maxWidth: 50, saveMode: .overwriteOriginal))
+    #expect(result.didWriteOutput && !result.didOverwriteOriginal && result.savedRatio < 0)
+    let out = try String(contentsOf: result.destinationURL, encoding: .utf8)
+    #expect(out.contains(inside) && out.contains("width='50'") && out.contains("height='40'"))
+    #expect(try #require(SVGRoot(out)).viewBoxSize == CGSize(width: 100, height: 80))
+    #expect(try String(contentsOf: input, encoding: .utf8) == svg)
+}
+
+@Test func svgReadsOnlyDocumentRootAndRefusesUnknownCanvasResize() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("unknown.svg")
+    let first = "<!-- <svg width='999' height='999'> --><svg width='100%' height='2cm'><rect width='100' height='80'/></svg>"
+    try Data(first.utf8).write(to: url)
+    let meta = try await CompressionEngine.inspectImage(at: url)
+    #expect(meta.pixelWidth == 0 && meta.pixelHeight == 0)
+    await #expect(throws: CompressionError.self) { try await run(url, .init(maxWidth: 10)) }
+    #expect(f.files == ["unknown.svg"])
+    let second = "<?xml version='1.0'?><!-- example --><svg viewBox='0,0,100,80'><text> a  b </text></svg>"
+    try Data(second.utf8).write(to: url)
+    #expect(try await CompressionEngine.inspectImage(at: url).pixelWidth == 100)
+    let changed = try await run(url, .init(maxWidth: 50))
+    let out = try String(contentsOf: changed.destinationURL, encoding: .utf8)
+    #expect(out.contains("viewBox='0,0,100,80'") && out.contains("<text> a  b </text>"))
+}
+
+@Test func exifRotationsAffectDisplayedPixelsAtBothSizes() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    for orientation in 5...8 {
+        let input = f.url("portrait-\(orientation).jpg")
+        try imageData("public.jpeg", orientation: orientation).write(to: input)
+        let metadata = try await CompressionEngine.inspectImage(at: input)
+        #expect(metadata.pixelWidth == 64 && metadata.pixelHeight == 96)
+        for maxWidth in [nil, 32] as [Int?] {
+            let result = try await run(input, .init(maxWidth: maxWidth, outputFormat: .png))
+            let source = try #require(CGImageSourceCreateWithURL(result.destinationURL as CFURL, nil))
+            let cg = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(cg.width == (maxWidth ?? 64) && cg.height == (maxWidth == nil ? 96 : 48))
+            let redAtTop = orientation == 5 || orientation == 6
+            #expect(try redPixel(cg, x: cg.width/2, y: cg.height/4) == redAtTop)
+            #expect(try redPixel(cg, x: cg.width/2, y: cg.height*3/4) != redAtTop)
+        }
+    }
+}
+
+@Test func gifKeepsFramesTimingAndLoopWhenJpgRequested() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("animation.gif"); let original = try imageData("com.compuserve.gif", frames: 2); try original.write(to: input)
+    #expect(try await CompressionEngine.inspectImage(at: input).isAnimated)
+    let result = try await run(input, .init(maxWidth: 48, outputFormat: .jpg))
+    #expect(result.didWriteOutput && result.codec == .gif && result.pixelWidth == 48 && result.pixelHeight == 32)
+    let output = try #require(CGImageSourceCreateWithURL(result.destinationURL as CFURL, nil))
+    #expect(CGImageSourceGetCount(output) == 2)
+    let global = CGImageSourceCopyProperties(output,nil) as? [CFString: Any]
+    #expect((global?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFLoopCount] as? Int == 3)
+    for i in 0..<2 {
+        let props = CGImageSourceCopyPropertiesAtIndex(output,i,nil) as? [CFString: Any]
+        let delay = try #require((props?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFDelayTime] as? Double)
+        #expect(abs(delay - (i == 0 ? 0.12 : 0.34)) < 0.011)
+        let cg = try #require(CGImageSourceCreateImageAtIndex(output, i, nil))
+        #expect(try redPixel(cg, x: 5, y: 5) == (i == 0))
+    }
+    #expect(try Data(contentsOf: input) == original)
+}
+
+@Test func unsupportedSequencesAreNeverFlattened() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    // Two original 8×8 solid frames, red and blue; generated with zlib/libwebp.
+    let samples = [
+        ("animated.png","iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAIAAAACAAAAAAAAAAAAAEACgAA8k66YgAAABJJREFUeJxj+M/AgBVhFx20EgAo/z/BbuzfYQAAABpmY1RMAAAAAQAAAAgAAAAIAAAAAAAAAAAAAQAKAABpPVC2AAAAFGZkQVQAAAACeJxjYGD4jwMNKQkAqXA/wXbYZPMAAAAASUVORK5CYII="),
+        ("animated.webp","UklGRoQAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAcAAAcAAGQAAAJWUDhMDwAAAC8HwAEABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAcAAAcAAGQAAABWUDhMDwAAAC8HwAEABxDR//4HIqL/AQA=")
+    ]
+    for (name, base64) in samples {
+        let url = f.url(name), bytes = try #require(Data(base64Encoded: base64)); try bytes.write(to: url)
+        #expect(try await CompressionEngine.inspectImage(at: url).isAnimated)
+        await #expect(throws: CompressionError.self) { try await run(url,.init(outputFormat: .jpg, saveMode: .overwriteOriginal)) }
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+    let tiff = f.url("pages.tiff"); try imageData("public.tiff", frames: 2).write(to: tiff)
+    await #expect(throws: CompressionError.self) { try await run(tiff) }
+    #expect(f.files == ["animated.png", "animated.webp", "pages.tiff"])
+}
+
+@Test func originalOutputKeepsSingleImageCodecForTIFFBMPAndHEIC() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let writers = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
+    for (codec, uti) in [(OutputCodec.tiff,"public.tiff"),(.bmp,"com.microsoft.bmp"),(.heic,"public.heic")] where writers.contains(uti) {
+        let input = f.url("source." + codec.fileExtension), bytes = try imageData(uti); try bytes.write(to: input)
+        let result = try await run(input, .init(maxWidth: 48))
+        #expect(result.didWriteOutput && result.codec == codec && result.pixelWidth == 48)
+        let reread = try await CompressionEngine.inspectImage(at: result.destinationURL)
+        #expect(reread.sourceFormat.rawValue == codec.rawValue && reread.pixelWidth == 48)
+        #expect(try Data(contentsOf: input) == bytes)
+    }
+}
+
+@Test func atomicOverwriteExposesDigestAndHonorsVeto() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("compressible.svg")
+    let original = Data(("<!--" + String(repeating:"padding",count:60) + "--><svg width='40' height='30'/>").utf8)
+    try original.write(to: url)
+    let settings = CompressionSettings(saveMode: .overwriteOriginal)
+    await #expect(throws: CompressionError.self) {
+        try await CompressionEngine.compress(.init(inputURL: url, originalURL: url, settings: settings,
+                                                  validateOverwrite: { throw CompressionError.writeFailed(url) }))
+    }
+    #expect(try Data(contentsOf: url) == original && f.files == ["compressible.svg"])
+    let yes = try await run(url, settings), written = try Data(contentsOf: url)
+    #expect(yes.didOverwriteOriginal && yes.writtenContentSHA256 == Data(SHA256.hash(data: written)))
+    #expect(yes.outputSize == written.count && yes.originalSize == original.count && f.files == ["compressible.svg"])
+}
+
+@Test func immediateCancellationAndPrecommitCancellationDoNotPublish() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("input.svg"), bytes = Data("<!--removable--><svg width='2' height='2'/>".utf8)
+    try bytes.write(to: url)
+    let task = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await run(url)
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    let late = Task {
+        try await CompressionEngine.compress(.init(inputURL: url, originalURL: url, settings: .init(saveMode: .overwriteOriginal),
+                                             validateOverwrite: { withUnsafeCurrentTask { $0?.cancel() } }))
+    }
+    await #expect(throws: CancellationError.self) { try await late.value }
+    #expect(f.files == ["input.svg"])
+    #expect(try Data(contentsOf: url) == bytes)
+}
+
+@Test func jpegOptimizerNeverTouchesNeighbourFilesAndFailedWriteReportsFailure() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("art.png"), neighbor = f.url("art-opt.jpg"), sentinel = Data("existing work".utf8)
+    try imageData("public.png").write(to: input); try sentinel.write(to: neighbor)
+    let result = try await run(input, .init(outputFormat:.jpg, saveMode:.overwriteOriginal))
+    #expect(result.didWriteOutput && result.destinationURL.lastPathComponent == "art.jpg")
+    #expect(try Data(contentsOf: neighbor) == sentinel && f.files == ["art.jpg","art.png","art-opt.jpg"])
+    // A regular file cannot serve as the output directory.
+    await #expect(throws: (any Error).self) {
+        try await run(input, .init(outputFormat:.jpg,saveMode:.customFolder,customDirectory:neighbor))
+    }
+    #expect(try Data(contentsOf: neighbor) == sentinel)
+}
+
+@Test func targetFailureReportsActualBytesAndLargeSettingDoesNotOverflow() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let input = f.url("over.svg")
+    let bytes = Data(("<svg width='50' height='40'><text>" + String(repeating: "sample ", count: 300) + "</text></svg>").utf8)
+    try bytes.write(to: input)
+    let no = try await run(input, .init(compressionMode:.targetSize,targetSizeKB:1))
+    #expect(!no.didWriteOutput && no.outputSize > 1024 && no.note?.contains(ZipicL10n.text("未达到目标大小","Target size was not reached")) == true)
+    let yes = try await run(input, .init(compressionMode:.targetSize,targetSizeKB:.max))
+    #expect(!yes.didWriteOutput && yes.note?.contains(ZipicL10n.text("未达到目标大小","Target size was not reached")) == false)
+}
+
+@Test func transparentPNGFlattensToWhiteAndExplainsConversion() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("alpha.png")
+    let ctx = try #require(CGContext(data: nil, width: 40, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    ctx.clear(CGRect(x: 0, y: 0, width: 40, height: 40))
+    ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    ctx.fill(CGRect(x: 20, y: 0, width: 20, height: 40))
+    let png = NSMutableData(), dst = try #require(CGImageDestinationCreateWithData(png,"public.png" as CFString,1,nil))
+    CGImageDestinationAddImage(dst,try #require(ctx.makeImage()),nil)
+    try #require(CGImageDestinationFinalize(dst))
+    try (png as Data).write(to:url)
+    let output = try await run(url,.init(outputFormat:.jpg))
+    #expect(output.note?.contains(ZipicL10n.text("铺白","white")) == true)
+    let src = try #require(CGImageSourceCreateWithURL(output.destinationURL as CFURL,nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(src,0,nil))
+    let left = try #require(image.cropping(to:CGRect(x:5,y:20,width:1,height:1)))
+    var color = [UInt8](repeating:0,count:4)
+    try color.withUnsafeMutableBytes { ptr in
+        let c = try #require(CGContext(data:ptr.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
+                                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.draw(left,in:CGRect(x:0,y:0,width:1,height:1))
+    }
+    #expect(color.prefix(3).allSatisfy { $0 > 240 })
+    #expect(try redPixel(image,x:35,y:20))
+}
+
+@Test func encoderDrainsLargeDiagnosticAndCancelsRunningChild() async throws {
+    try await CompressionEngine.runProcess(executable:URL(fileURLWithPath:"/bin/sh"),
+                                          arguments:["-c","/usr/bin/head -c 262144 /dev/zero >&2"])
+    let job = Task {
+        try await CompressionEngine.runProcess(executable:URL(fileURLWithPath:"/bin/sleep"),arguments:["10"])
+    }
+    try await Task.sleep(for:.milliseconds(100))
+    let clock = ContinuousClock(), start = clock.now
+    job.cancel()
+    await #expect(throws: CancellationError.self) { try await job.value }
+    #expect(start.duration(to:clock.now) < .seconds(4))
+}
