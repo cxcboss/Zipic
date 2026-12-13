@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 XCODE_BUILD="$(xcodebuild -version | awk '/^Build version / { print $3 }')"
@@ -34,15 +34,31 @@ cd "$ROOT_DIR"
 # The checked-in icon is the release input. Regenerate it explicitly when
 # the source artwork changes, never as a side effect of verifying a checkout.
 test -s "$SOURCE_ICON_PATH"
-[[ ! -L "$DIST_DIR" ]]
+[[ ! -L "$DIST_DIR" && ! -L "$ROOT_DIR/.build" ]]
+
+# A fresh native SwiftPM build forwards the selected SDK to the Swift driver
+# for both compilation and Darwin linking. Never package an executable left
+# by a different SDK, backend, or test build.
+mkdir -p "$ROOT_DIR/.build"
+SCRATCH="$(mktemp -d "$ROOT_DIR/.build/zipic-release.XXXXXXXX")"
+trap 'rm -rf "$SCRATCH"' EXIT
+buildFlags=(--build-system native --scratch-path "$SCRATCH" --sdk "$SDKROOT"
+            -c release --arch arm64 --product "$PRODUCT_NAME")
+xcrun --sdk macosx swift build -v "${buildFlags[@]}" -Xswiftc -Xclang-linker -Xswiftc -v
+BUILD_DIR="$(xcrun --sdk macosx swift build "${buildFlags[@]}" --show-bin-path)"
+BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
+[[ "$BUILD_DIR" == "$SCRATCH/"* && -x "$BUILD_DIR/$PRODUCT_NAME" ]]
+
+# Check the linker output before mutating dist. Do not rewrite the load command.
+MACHO_BUILD="$(xcrun vtool -show-build "$BUILD_DIR/$PRODUCT_NAME")"
+echo "$MACHO_BUILD"
+[[ "$(awk '$1 == "sdk" { print $2 }' <<< "$MACHO_BUILD")" == "$SDK_VERSION" ]]
+[[ "$(awk '$1 == "minos" { print $2 }' <<< "$MACHO_BUILD")" == 14.0 ]]
 
 mkdir -p "$DIST_DIR"
 rm -rf "$APP_DIR"
 rm -f "$ZIP_PATH" "$ZIP_PATH.sha256"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
-
-xcrun swift build --sdk "$SDKROOT" -c release --arch arm64
-BUILD_DIR="$(xcrun swift build --sdk "$SDKROOT" -c release --arch arm64 --show-bin-path)"
 
 cp "$BUILD_DIR/$PRODUCT_NAME" "$EXECUTABLE_PATH"
 cp "$SOURCE_ICON_PATH" "$RESOURCES_DIR/$ICON_NAME.icns"
