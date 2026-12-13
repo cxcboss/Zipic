@@ -1,0 +1,75 @@
+name: Zipic candidate verification
+on:
+  push:
+    branches: [verify/zipic-v1.2.0]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'cxcboss/Zipic' && github.ref == 'refs/heads/verify/zipic-v1.2.0' && !github.event.deleted
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      ZIPIC_RELEASE_SDK: '27.2'
+    steps:
+      - name: Exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Released v1.1.1 baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d90dff8c0b48f824530a3c4cb97dda27cd2dcbf9
+          path: baseline
+          persist-credentials: false
+      - name: Confirm SDK and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx --show-sdk-version
+          xcrun swift --version
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C baseline rev-parse HEAD)" = d90dff8c0b48f824530a3c4cb97dda27cd2dcbf9
+          test "$(cat candidate/VERSION)" = 1.2.0
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = "$ZIPIC_RELEASE_SDK"
+          test "$(xcodebuild -version | head -n 1)" = 'Xcode 27.2'
+          for tool in jpegtran cwebp; do command -v "$tool" || echo "$tool absent"; done
+      - name: Release tests and candidate archive
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swift test -c release --no-parallel
+          ./build_app.sh
+          ./scripts/verify_release.sh
+          cat dist/Zipic-arm64.zip.sha256
+          git diff --exit-code
+      - name: Compare production queue, outputs and memory (no window required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 candidate/scripts/benchmark/compare.py baseline --pairs 10
+      - name: Save ad-hoc test candidate, not a release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zipic-1.2.0-verification
+          path: candidate/dist/Zipic-arm64.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Separate first-window evidence (manual desktop check still required)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          (cd baseline && ./build_app.sh && ./scripts/verify_release.sh)
+          python3 candidate/scripts/benchmark/compare.py baseline --pairs 10 --launch-only
