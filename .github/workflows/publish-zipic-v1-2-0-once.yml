@@ -17,7 +17,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Publish the exact verified ZIP and read it back
+      - name: Verify existing draft bytes and publish once
         shell: bash
         run: |
           set -euo pipefail
@@ -25,43 +25,23 @@ jobs:
           tag=v1.2.0
           asset=Zipic-arm64.zip
           prod=79da566095b90108aa6e87e8a68a9082be24adc5
-          build=0fcc0e619dee8cd13eaf61da663fc55beb151de2
-          outer=a497f5f5c5ef897eb5ecd2bcb3854895261a08a5aa98125aadd142e099290850
           inner=bbcaddbdd65cdc32b3b26a63f7c77c78565dfa7610090cb7b8eda09069e07aa0
           size=1264033
-          artifact=16667044601
           base="repos/$repo"
           test "$GITHUB_REPOSITORY" = "$repo"
           test "$GITHUB_REF" = refs/heads/publish/zipic-v1.2.0-once
           test "$GITHUB_ACTOR" = cxcboss
           test "$(gh api "$base/commits/main" --jq '.sha')" = "$prod"
-          existing="$(gh api --paginate "$base/releases?per_page=100" --jq '.[] | select(.tag_name == "v1.2.0") | .id')"
-          test -z "$existing"
+          tmp="$(mktemp -d)"
+          gh api --paginate --slurp "$base/releases?per_page=100" > "$tmp/releases.json"
+          jq -e '[.[][] | select(.tag_name == "v1.2.0")] | if length == 1 then .[0] else error("Expected exactly one existing v1.2.0 draft") end' "$tmp/releases.json" > "$tmp/release.json"
+          jq '{id,tag_name,draft,prerelease,target_commitish,assets:[.assets[]|{name,state,size,digest}]}' "$tmp/release.json"
+          jq -e --arg target "$prod" --arg name "$asset" --arg digest "sha256:$inner" --argjson bytes "$size" '.tag_name == "v1.2.0" and .target_commitish == $target and .draft == true and .prerelease == false and (.assets | length == 1) and (.assets[0] | .name == $name and .state == "uploaded" and .size == $bytes and .digest == $digest)' "$tmp/release.json" >/dev/null
+          rid="$(jq -er '.id' "$tmp/release.json")"
+          [[ "$rid" =~ ^[0-9]+$ ]]
           tagged="$(gh api --paginate "$base/tags?per_page=100" --jq '.[] | select(.name == "v1.2.0") | .name')"
           test -z "$tagged"
-          tmp="$(mktemp -d)"
-          gh api "$base/actions/artifacts/$artifact" > "$tmp/artifact.json"
-          jq -e --arg build "$build" --arg digest "sha256:$outer" --argjson id "$artifact" '(.id == $id) and (.workflow_run.head_sha == $build) and (.name == "zipic-1.2.0-verification") and (.expired == false) and (.size_in_bytes == 1264177) and (.digest == $digest)' "$tmp/artifact.json" > /dev/null
-          gh api "$base/actions/artifacts/$artifact/zip" > "$tmp/verified.zip"
-          printf '%s  %s\n' "$outer" "$tmp/verified.zip" | sha256sum -c
-          python3 - "$tmp" <<'PY'
-          import pathlib, sys, zipfile
-          root = pathlib.Path(sys.argv[1])
-          with zipfile.ZipFile(root / 'verified.zip') as z:
-              assert z.namelist() == ['Zipic-arm64.zip']
-              info = z.getinfo('Zipic-arm64.zip')
-              assert info.file_size == 1264033 and z.testzip() is None
-              with (root / 'Zipic-arm64.zip').open('xb') as out:
-                  out.write(z.read(info))
-          PY
-          printf '%s  %s\n' "$inner" "$tmp/$asset" | sha256sum -c
-          test "$(wc -c < "$tmp/$asset")" -eq "$size"
           url="https://github.com/$repo/releases/download/$tag/$asset"
-          gh release create "$tag" "$tmp/$asset" --repo "$repo" --target "$prod" --title '图缩 Zipic v1.2.0' --notes 'Apple 芯片 Mac，macOS 14 或更新版本。安装包与旧版一样未经 Apple 公证，下载后首次打开可能被系统拦截。' --draft
-          rid="$(gh release view "$tag" --repo "$repo" --json databaseId --jq '.databaseId')"
-          [[ "$rid" =~ ^[0-9]+$ ]]
-          gh api "$base/releases/$rid" > "$tmp/release.json"
-          jq -e --arg target "$prod" --arg name "$asset" --arg digest "sha256:$inner" --arg url "$url" --argjson bytes "$size" '.tag_name == "v1.2.0" and .target_commitish == $target and .draft == true and .prerelease == false and (.assets | length == 1) and (.assets[0] | .name == $name and .state == "uploaded" and .size == $bytes and .digest == $digest and .browser_download_url == $url)' "$tmp/release.json" > /dev/null
           gh api --method PATCH "$base/releases/$rid" -F draft=false -f make_latest=true --jq '{id,tag_name,draft,html_url}'
           test "$(gh api "$base/commits/$tag" --jq '.sha')" = "$prod"
           test "$(gh api "$base/releases/latest" --jq '.tag_name')" = "$tag"
