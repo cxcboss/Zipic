@@ -38,7 +38,8 @@ private actor FakeFeed {
 @MainActor
 struct UpdateTests {
     @Test func numericallyNewerAndOnlyCorrectAsset() throws {
-        let new = try #require(ZipicUpdate.parse(release(), installed: "1.9.99"))
+        let parsed = try ZipicUpdate.parse(release(), installed: "1.9.99")
+        let new = try #require(parsed)
         #expect(new.version == "1.10.0")
         #expect(new.downloadURL.absoluteString == "https://github.com/cxcboss/Zipic/releases/download/v1.10.0/Zipic-arm64.zip")
         #expect(try ZipicUpdate.parse(release("2.0.0"), installed: "1.99.99")?.version == "2.0.0")
@@ -80,7 +81,8 @@ struct UpdateTests {
         let defaults = try #require(UserDefaults(suiteName: id))
         defer { defaults.removePersistentDomain(forName: id) }
         let data = try release()
-        let update = try #require(ZipicUpdate.parse(data, installed: "1.2.0"))
+        let parsed = try ZipicUpdate.parse(data, installed: "1.2.0")
+        let update = try #require(parsed)
         let feed = FakeFeed(data)
         func make() -> UpdateChecker {
             UpdateChecker(defaults: defaults, installed: "1.2.0") { try await feed.fetch($0) }
@@ -157,7 +159,8 @@ struct UpdateTests {
     }
 
     @Test func onlyUpdateNowHandsOffTheVerifiedDownloadOnce() async throws {
-        let update = try #require(ZipicUpdate.parse(release(), installed: "1.0.0"))
+        let parsed = try ZipicUpdate.parse(release(), installed: "1.0.0")
+        let update = try #require(parsed)
         var opened = [URL]()
         for notice in [UpdateChecker.Notice.current, .failed, .browserFailed] {
             await UpdateChecker.respond(to: notice, prompt: { _ in .alertFirstButtonReturn }) {
