@@ -18,13 +18,12 @@
 "compressing" = "Compressing";
 "compression.mode" = "Mode";
 "compression.panel" = "Compression";
-"compression.settings" = "Compression Settings";
 "compression.strength" = "Strength";
 "couldn.t.complete" = "Couldn’t Complete";
 "custom.folder" = "Custom Folder";
 "dimensions" = "Dimensions";
 "done" = "Done";
-"drop.images.to.compress" = "Drop Images to Compress";
+"drop.images.to.compress" = "Drop or Choose Images";
 "encoder.failed" = "Encoder failed";
 "failed" = "Failed";
 "failed.to.export" = "Failed to export %@";
@@ -86,4 +85,12 @@
 "unable.to.create.export.destination" = "Unable to create export destination";
 "unable.to.rasterize" = "Unable to rasterize %@";
 "unable.to.read" = "Unable to read %@";
+"update.available" = "Zipic %@ Is Available";
+"update.browser.failed" = "Couldn’t Open Your Browser";
+"update.check" = "Check for Updates…";
+"update.checking" = "Checking for Updates…";
+"update.current" = "Zipic Is Up to Date";
+"update.failed" = "Couldn’t Check for Updates";
+"update.later" = "Later";
+"update.now" = "Update Now";
 "width" = "Width";

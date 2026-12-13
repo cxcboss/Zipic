@@ -18,13 +18,12 @@
 "compressing" = "压缩中";
 "compression.mode" = "压缩方式";
 "compression.panel" = "压缩控制";
-"compression.settings" = "压缩设置";
 "compression.strength" = "压缩强度";
 "couldn.t.complete" = "未能完成";
 "custom.folder" = "自定义文件夹";
 "dimensions" = "尺寸";
 "done" = "已完成";
-"drop.images.to.compress" = "拖入图片开始压缩";
+"drop.images.to.compress" = "拖入或选择图片";
 "encoder.failed" = "编码器执行失败";
 "failed" = "失败";
 "failed.to.export" = "导出 %@ 失败";
@@ -86,4 +85,12 @@
 "unable.to.create.export.destination" = "无法创建导出目标";
 "unable.to.rasterize" = "无法将 %@ 渲染为位图";
 "unable.to.read" = "无法读取 %@";
+"update.available" = "发现新版本 %@";
+"update.browser.failed" = "无法打开浏览器";
+"update.check" = "检查更新…";
+"update.checking" = "正在检查更新…";
+"update.current" = "已是最新版本";
+"update.failed" = "暂时无法检查更新";
+"update.later" = "稍后";
+"update.now" = "立刻更新";
 "width" = "宽度";

@@ -65,7 +65,7 @@ final class AppState: ObservableObject {
     static let settingsKey = "Zipic.Settings"
     @Published private(set) var settings: CompressionSettings {
         didSet {
-            Self.persist(settings, to: defaults)
+            if settings != oldValue { Self.persist(settings, to: defaults) }
         }
     }
     @Published private(set) var jobs: [CompressionItem] = []
@@ -81,21 +81,37 @@ final class AppState: ObservableObject {
         let item: CompressionItem
         let settings: CompressionSettings
     }
+    private var imported: Set<URL> = []
     private var queue: [Entry] = []
     private var cursor = 0
     private var previewQueue: [CompressionItem] = []
     private var previewCursor = 0
     private var previewsRunning = false
-    private var worker: Task<WorkOutcome, Error>?
+    private struct Worker {
+        let task: Task<WorkOutcome, Error>
+        let name: String
+        let exclusive: Bool
+    }
+    private struct Reservation {
+        let id: UUID
+        let bytes: UInt64
+        let ready: CheckedContinuation<Void, Never>
+    }
+    private let limits: CompressionLimits
+    private var workers: [UUID: Worker] = [:]
+    private var reservations: [Reservation] = []
+    private var allocated: [UUID: UInt64] = [:]
     private let defaults: UserDefaults
     private let formatter = ByteCountFormatter()
     private let directory: URL
-    private let compressor: SessionBackup.Compressor
+    private let compressor: SessionBackup.Compressor?
     private let previewLoader: Preview
 
     init(defaults: UserDefaults = .standard, temporaryDirectory: URL = FileManager.default.temporaryDirectory,
-         compressor: @escaping SessionBackup.Compressor = { try await CompressionEngine.compress($0) },
-         preview: @escaping Preview = { await CompressionEngine.loadPreview(at: $0) }) {
+         compressor: SessionBackup.Compressor? = nil,
+         preview: @escaping Preview = { await CompressionEngine.loadPreview(at: $0, maxPixelSize: 192) },
+         limits: CompressionLimits = .current) {
+        self.limits = limits
         self.defaults = defaults
         self.compressor = compressor
         self.previewLoader = preview
@@ -152,8 +168,7 @@ final class AppState: ObservableObject {
     }
 
     func importFiles(with urls: [URL]) {
-        var known = Set(jobs.map { $0.sourceURL.standardizedFileURL })
-        let items = urls.filter { $0.isFileURL && Self.isSupportedFile($0) && known.insert($0.standardizedFileURL).inserted }
+        let items = urls.filter { $0.isFileURL && Self.isSupportedFile($0) && imported.insert($0.standardizedFileURL).inserted }
             .map { CompressionItem(sourceURL: $0) }
         guard !items.isEmpty else { return }
         jobs += items
@@ -198,6 +213,7 @@ final class AppState: ObservableObject {
         guard !isBusy else { return }
         let backups = jobs.compactMap { $0.restorePoint?.backupURL }
         jobs.removeAll()
+        imported.removeAll()
         previewQueue.removeAll()
         previewCursor = 0
         finishedCount = 0
@@ -226,56 +242,113 @@ final class AppState: ObservableObject {
     }
 
     private func startQueueIfReady() {
-        guard !isBusy, cursor < queue.count else { return }
-        isCompressing = true
-        Task { await drain() }
+        guard !isRestoring, cursor < queue.count else { return }
+        if !isCompressing { isCompressing = true }
+        // Defer the first launch so an immediate Stop can settle every row.
+        Task { schedule() }
     }
 
     func stop() {
         guard isCompressing else { return }
+        isStopping = true
         for entry in queue.dropFirst(cursor) { entry.item.state = .cancelled }
         queue.removeAll()
         cursor = 0
-        isStopping = true
-        worker?.cancel()
+        for worker in workers.values { worker.task.cancel() }
+        let waiting = reservations
+        reservations.removeAll()
+        for reservation in waiting { reservation.ready.resume() }
+        // Later imports wait until this generation has reported every commit.
+        if workers.isEmpty { schedule() }
     }
 
-    private func drain() async {
-        while cursor < queue.count {
-            let entry = queue[cursor]
-            cursor += 1
-            let item = entry.item
-            let url = item.sourceURL
-            let previous = item.restorePoint
-            let snapshot = entry.settings
-            item.state = .processing
+    private func schedule() {
+        guard isCompressing, !isRestoring else { return }
+        if isStopping {
+            guard workers.isEmpty else { return }
             isStopping = false
+            if !queue.isEmpty {
+                // These imports arrived while the previous generation drained.
+                // Its committed rows are still shown, but not in this progress bar.
+                finishedCount = 0
+                batchCount = queue.count
+            }
+        }
+        while cursor < queue.count && workers.count < limits.workers {
+            let entry = queue[cursor], item = entry.item, url = item.sourceURL
+            let snapshot = entry.settings, previous = item.restorePoint
+            // Preserve FIFO for identical output stems. Each separate copy is
+            // still committed with RENAME_EXCL, including cross-process races.
+            let name = url.deletingPathExtension().lastPathComponent.lowercased()
+            let exclusive = snapshot.saveMode == .overwriteOriginal || previous != nil
+                || ["svg", "gif"].contains(url.pathExtension.lowercased())
+            if !workers.isEmpty && (exclusive || workers.values.contains(where: { $0.exclusive || $0.name == name })) {
+                return
+            }
+            cursor += 1
             let task = Task.detached(priority: .userInitiated) { [directory, compressor] in
                 try Task.checkCancellation()
-                let original = previous?.backupURL ?? url
-                let metadata = try? await CompressionEngine.inspectImage(at: original)
-                try Task.checkCancellation()
-                await self.showInput(metadata: metadata, for: item)
                 return try await SessionBackup.process(url: url, settings: snapshot, directory: directory,
-                                                       previous: previous, compressor: compressor)
+                                                       previous: previous) { request in
+                    if let compressor {
+                        let metadata = try? await CompressionEngine.inspectImage(at: request.inputURL)
+                        try await self.reserve(item, metadata: metadata)
+                        return try await compressor(request)
+                    }
+                    return try await CompressionEngine.compress(request) { metadata in
+                        try await self.reserve(item, metadata: metadata)
+                    }
+                }
             }
-            worker = task
-            do {
-                let outcome = try await task.value
-                apply(outcome, to: item)
-                finishedCount += 1
-            } catch is CancellationError {
-                item.state = .cancelled
-            } catch {
-                item.state = .failed(error.localizedDescription)
-                finishedCount += 1
-            }
-            worker = nil
+            workers[item.id] = Worker(task: task, name: name, exclusive: exclusive)
+            Task { finish(await task.result, for: item) }
         }
-        cursor = 0
-        queue.removeAll(keepingCapacity: false)
-        isStopping = false
-        isCompressing = false
+        if workers.isEmpty {
+            cursor = 0
+            queue.removeAll(keepingCapacity: false)
+            isCompressing = false
+        }
+    }
+
+    /// The engine has read the header, but has not decoded full-size pixels.
+    /// Suspended jobs hold no worker thread. A single oversized image runs alone.
+    private func reserve(_ item: CompressionItem, metadata: ImageMetadata?) async throws {
+        try Task.checkCancellation()
+        await withCheckedContinuation { continuation in
+            reservations.append(.init(id: item.id, bytes: limits.estimate(metadata), ready: continuation))
+            admit()
+        }
+        try Task.checkCancellation()
+        showInput(metadata: metadata, for: item)
+        item.state = .processing
+    }
+
+    private func admit() {
+        var remaining = limits.memory - allocated.values.reduce(0, +)
+        while let next = reservations.first, next.bytes <= remaining {
+            reservations.removeFirst()
+            allocated[next.id] = next.bytes
+            remaining -= next.bytes
+            next.ready.resume()
+        }
+    }
+
+    private func finish(_ result: Result<WorkOutcome, Error>, for item: CompressionItem) {
+        workers.removeValue(forKey: item.id)
+        allocated.removeValue(forKey: item.id)
+        switch result {
+        case .success(let outcome):
+            // Cancellation must not hide a file that has already been written.
+            apply(outcome, to: item)
+            finishedCount += 1
+        case .failure(is CancellationError):
+            item.state = .cancelled
+        case .failure(let error):
+            item.state = .failed(error.localizedDescription)
+            finishedCount += 1
+        }
+        admit()
+        schedule()
     }
 
     private func showInput(metadata: ImageMetadata?, for item: CompressionItem) {

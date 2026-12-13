@@ -2,6 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+XCODE_BUILD="$(xcodebuild -version | awk '/^Build version / { print $3 }')"
+[[ -d "$SDKROOT" && -n "$XCODE_BUILD" ]]
+if [[ -n "${ZIPIC_RELEASE_SDK:-}" && "$SDK_VERSION" != "$ZIPIC_RELEASE_SDK" ]]; then
+  echo "Expected macOS SDK $ZIPIC_RELEASE_SDK; found $SDK_VERSION." >&2
+  exit 1
+fi
+echo "Xcode build $XCODE_BUILD, macOS SDK $SDK_VERSION"
 DIST_DIR="$ROOT_DIR/dist"
 VERSION="${ZIPIC_VERSION:-$(tr -d '\r\n' < "$ROOT_DIR/VERSION")}"
 if [[ ! "$VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
@@ -22,15 +31,18 @@ LOCALIZATION_SOURCE_DIR="$ROOT_DIR/Resources/Localizations"
 
 cd "$ROOT_DIR"
 
-"$ROOT_DIR/scripts/generate_icon.sh"
+# The checked-in icon is the release input. Regenerate it explicitly when
+# the source artwork changes, never as a side effect of verifying a checkout.
+test -s "$SOURCE_ICON_PATH"
+[[ ! -L "$DIST_DIR" ]]
 
 mkdir -p "$DIST_DIR"
 rm -rf "$APP_DIR"
 rm -f "$ZIP_PATH" "$ZIP_PATH.sha256"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
 
-swift build -c release --arch arm64
-BUILD_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
+xcrun swift build --sdk "$SDKROOT" -c release --arch arm64
+BUILD_DIR="$(xcrun swift build --sdk "$SDKROOT" -c release --arch arm64 --show-bin-path)"
 
 cp "$BUILD_DIR/$PRODUCT_NAME" "$EXECUTABLE_PATH"
 cp "$SOURCE_ICON_PATH" "$RESOURCES_DIR/$ICON_NAME.icns"
@@ -69,6 +81,10 @@ cat > "$INFO_PLIST" <<EOF
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
     <string>$VERSION</string>
+    <key>DTSDKName</key>
+    <string>macosx$SDK_VERSION</string>
+    <key>DTXcodeBuild</key>
+    <string>$XCODE_BUILD</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>

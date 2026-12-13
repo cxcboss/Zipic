@@ -16,7 +16,7 @@ struct MainWindowView: View {
         GeometryReader { geo in
           ScrollView { settingsArea.frame(minHeight: geo.size.height, alignment: .top) }
         }
-        .frame(maxHeight: 310)
+        .frame(maxHeight: ZipicTheme.Layout.settingsHeight)
       } else {
         settingsArea.padding(.bottom, ZipicTheme.Space.sm)
       }
@@ -59,7 +59,11 @@ struct MainWindowView: View {
   private var contentArea: some View {
     ZStack {
       if state.jobs.isEmpty {
-        EmptyDropZone(isTargeted: isDropTarget, subtitle: ZipicL10n.dropFormats)
+        Button(action: state.openImporter) {
+          EmptyDropZone(isTargeted: isDropTarget)
+        }
+        .buttonStyle(WorkbenchButtonStyle())
+        .accessibilityLabel(AppStrings.addImages)
       } else {
         ScrollView {
           LazyVStack(spacing: ZipicTheme.Space.md) {
@@ -78,38 +82,44 @@ struct MainWindowView: View {
         .overlay(alignment: .center) {
           if isDropTarget {
             RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
-              .fill(Color.accentColor.opacity(0.1))
-              .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [10, 10]))
-              .padding(ZipicTheme.Space.xxl)
+              .fill(ZipicTheme.accent.opacity(0.1))
+              .stroke(ZipicTheme.accent, style: ZipicTheme.dropOutline)
+              .padding(ZipicTheme.Space.md)
+              .allowsHitTesting(false)
           }
         }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(ZipicTheme.surface)
   }
 
   private var actionBar: some View {
-    HStack(spacing: ZipicTheme.Space.lg) {
-      Button {
-        state.openImporter()
-      } label: {
-        Label(AppStrings.addImages, systemImage: "plus.square")
-          .font(ZipicTheme.TypeScale.body)
+    HStack(spacing: ZipicTheme.Space.md) {
+      Button(action: state.openImporter) {
+        Label(AppStrings.addImages, systemImage: "plus.circle.fill")
+          .font(ZipicTheme.TypeScale.body.weight(.medium))
       }
-      .buttonStyle(.link)
+      .buttonStyle(WorkbenchButtonStyle())
       .keyboardShortcut("o")
 
-      Text(state.summaryText)
-        .lineLimit(1).monospacedDigit()
-        .font(ZipicTheme.TypeScale.caption)
-        .foregroundStyle(.secondary)
-
-      Spacer()
-
-      Button(AppStrings.clearList) {
-        state.clearJobs()
+      if !state.jobs.isEmpty {
+        Text(state.summaryText)
+          .lineLimit(1).monospacedDigit()
+          .font(ZipicTheme.TypeScale.caption)
+          .foregroundStyle(.secondary)
+        if state.isCompressing && state.batchCount > 0 {
+          ProgressView(value: Double(state.finishedCount), total: Double(state.batchCount))
+            .progressViewStyle(.linear)
+            .frame(maxWidth: ZipicTheme.Layout.progressWidth)
+            .accessibilityLabel(AppStrings.processing)
+            .layoutPriority(-1)
+        }
       }
-      .disabled(state.jobs.isEmpty || state.isBusy)
+
+      Spacer(minLength: 0)
+      Button(AppStrings.clearList, action: state.clearJobs)
+        .disabled(state.jobs.isEmpty || state.isBusy)
 
       if state.isCompressing {
         Button(state.isStopping ? AppStrings.stopping : AppStrings.stop, action: state.stop)
@@ -119,12 +129,13 @@ struct MainWindowView: View {
           .disabled(state.jobs.isEmpty || state.isBusy)
       }
     }
+    .controlSize(.large)
     .padding(.horizontal, ZipicTheme.Space.page)
-    .padding(.vertical, ZipicTheme.Space.md)
+    .padding(.vertical, ZipicTheme.Space.sm)
   }
 
   private var settingsArea: some View {
-    VStack(spacing: ZipicTheme.Space.md) {
+    VStack(spacing: ZipicTheme.Space.sm) {
       ViewThatFits(in: .horizontal) {
         HStack(alignment: .top, spacing: ZipicTheme.Space.lg) {
           resizePanel
@@ -138,9 +149,7 @@ struct MainWindowView: View {
       .padding(.horizontal, ZipicTheme.Space.page)
 
       Button {
-        withAnimation(.easeInOut(duration: 0.18)) {
-          state.showExtendedSettings.toggle()
-        }
+        state.showExtendedSettings.toggle()
       } label: {
         Label(
           state.showExtendedSettings ? AppStrings.collapseMore : AppStrings.expandMore,
@@ -148,11 +157,11 @@ struct MainWindowView: View {
         )
         .font(ZipicTheme.TypeScale.caption)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchButtonStyle())
       .foregroundStyle(.secondary)
 
       if state.showExtendedSettings {
-        VStack(spacing: ZipicTheme.Space.lg) {
+        VStack(spacing: ZipicTheme.Space.md) {
           GroupBox {
             RadioRow(
               title: AppStrings.outputFormat,
@@ -182,10 +191,12 @@ struct MainWindowView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .textSelection(.enabled)
                   Spacer(minLength: 0)
                   Button(AppStrings.chooseFolder) {
                     state.chooseCustomFolder()
                   }
+                  .fixedSize()
                 }
               }
             }
@@ -195,7 +206,6 @@ struct MainWindowView: View {
         }
         .padding(.horizontal, ZipicTheme.Space.page)
         .padding(.bottom, ZipicTheme.Space.lg)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
     .padding(.top, ZipicTheme.Space.lg)
@@ -214,8 +224,9 @@ struct MainWindowView: View {
 
         Toggle(AppStrings.keepAspectRatio, isOn: state.setting(\.keepAspectRatio))
           .toggleStyle(.checkbox)
+          .frame(minHeight: ZipicTheme.control)
       }
-      .frame(minWidth: 206, maxWidth: .infinity, alignment: .leading)
+      .frame(minWidth: ZipicTheme.Layout.resizeWidth, maxWidth: .infinity, alignment: .leading)
     } label: {
       Label(AppStrings.resizeSection, systemImage: "aspectratio")
     }
@@ -233,27 +244,24 @@ struct MainWindowView: View {
         }
 
         if state.settings.compressionMode == .quality {
-          VStack(alignment: .leading, spacing: ZipicTheme.Space.sm) {
+          let strength = "\(Int(state.settings.qualityLevel)) / 10"
+          HStack(spacing: ZipicTheme.Space.md) {
             Slider(value: state.setting(\.qualityLevel), in: 1...10, step: 1)
-              .accessibilityLabel(AppStrings.compressionSection)
-            HStack {
-              Text("1")
-              Spacer()
-              Text("\(Int(state.settings.qualityLevel))")
-                .font(ZipicTheme.TypeScale.caption.weight(.medium))
-              Spacer()
-              Text("10")
-            }
-            .font(ZipicTheme.TypeScale.caption)
-            .foregroundStyle(.secondary)
+              .accessibilityLabel(CompressionMode.quality.displayName)
+              .accessibilityValue(strength)
+            Text(strength)
+              .monospacedDigit().fixedSize()
+              .font(ZipicTheme.TypeScale.caption.weight(.medium))
+              .accessibilityHidden(true)
           }
+          .frame(minHeight: ZipicTheme.control)
         } else {
           LabeledInput(
             title: AppStrings.targetSize, text: state.intBinding(\.targetSizeKB), placeholder: "KB",
             suffix: "KB")
         }
       }
-      .frame(minWidth: 238, maxWidth: .infinity, alignment: .leading)
+      .frame(minWidth: ZipicTheme.Layout.compressionWidth, maxWidth: .infinity, alignment: .leading)
     } label: {
       Label(AppStrings.compressionSection, systemImage: "dial.medium")
     }
@@ -261,29 +269,57 @@ struct MainWindowView: View {
 
 }
 
+/// Only custom, borderless actions need extra pointer feedback. Leave standard
+/// command buttons, pickers and text fields native for keyboard and VoiceOver.
+private struct WorkbenchButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hovered = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    let pressed = enabled && configuration.isPressed
+    configuration.label
+      .padding(.horizontal, ZipicTheme.Space.xs)
+      .frame(minWidth: ZipicTheme.control, minHeight: ZipicTheme.control)
+      .background(
+        Color.primary.opacity(enabled && hovered ? 0.05 : 0),
+        in: RoundedRectangle(cornerRadius: ZipicTheme.Radius.sm, style: .continuous)
+      )
+      .contentShape(Rectangle())
+      .opacity(!enabled ? 0.5 : pressed ? 0.85 : 1)
+      .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+      .animation(reduceMotion ? nil : ZipicTheme.pressAnimation, value: pressed)
+      .onHover { hovered = $0 }
+  }
+}
+
 private struct EmptyDropZone: View {
   let isTargeted: Bool
-  let subtitle: String
 
   var body: some View {
-    VStack(spacing: ZipicTheme.Space.md) {
-      ZStack {
-        RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
-          .strokeBorder(
-            isTargeted ? Color.accentColor : Color.secondary.opacity(0.45),
-            style: StrokeStyle(lineWidth: 2, dash: [10, 10])
-          )
-          .frame(width: 152, height: 120)
-        Image(systemName: "photo.badge.plus")
-          .font(.system(size: 60, weight: .light))
-          .foregroundStyle(isTargeted ? Color.accentColor : Color.secondary)
+    ViewThatFits(in: .vertical) {
+      VStack(spacing: ZipicTheme.Space.md) {
+        ZStack {
+          RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
+            .strokeBorder(
+              isTargeted ? ZipicTheme.accent : Color.secondary.opacity(0.45),
+              style: ZipicTheme.dropOutline
+            )
+            .frame(width: ZipicTheme.Layout.dropWidth, height: ZipicTheme.Layout.dropHeight)
+          Image(systemName: "photo.badge.plus")
+            .font(ZipicTheme.TypeScale.dropSymbol)
+            .foregroundStyle(isTargeted ? ZipicTheme.accent : Color.secondary)
+        }
+        Text(AppStrings.dropToCompress).font(ZipicTheme.TypeScale.title)
+        Text(ZipicL10n.dropFormats)
+          .font(ZipicTheme.TypeScale.caption)
+          .foregroundStyle(.secondary)
       }
-      Text(AppStrings.dropToCompress)
-        .font(ZipicTheme.TypeScale.title)
-      Text(subtitle)
-        .font(ZipicTheme.TypeScale.body)
-        .foregroundStyle(.secondary)
+      Label(AppStrings.dropToCompress, systemImage: "photo.badge.plus")
+        .font(ZipicTheme.TypeScale.heading)
+        .foregroundStyle(isTargeted ? ZipicTheme.accent : Color.primary)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -301,13 +337,18 @@ private struct JobRowView: View {
           Text(item.sourceURL.lastPathComponent)
             .font(ZipicTheme.TypeScale.heading)
             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-          Spacer(minLength: 12)
-          Text(item.state.text)
-            .font(ZipicTheme.TypeScale.caption.weight(.medium))
-            .foregroundStyle(item.state.tint)
+          Spacer(minLength: ZipicTheme.Space.md)
+          HStack(spacing: ZipicTheme.Space.sm) {
+            Circle().fill(item.state.tint)
+              .frame(width: ZipicTheme.Space.sm, height: ZipicTheme.Space.sm)
+              .accessibilityHidden(true)
+            Text(item.state.text)
+              .font(ZipicTheme.TypeScale.caption.weight(.medium))
+          }
+          .fixedSize()
         }
 
-        HStack(spacing: ZipicTheme.Space.lg) {
+        HStack(alignment: .top, spacing: ZipicTheme.Space.md) {
           MetricLabel(title: AppStrings.metricDimensions, value: item.dimensionsText)
           MetricLabel(title: AppStrings.metricOriginal, value: item.originalSizeText)
           MetricLabel(title: AppStrings.metricOutput, value: item.outputSizeText)
@@ -315,23 +356,23 @@ private struct JobRowView: View {
         }
 
         if let url = item.outputURL {
-          Text(url.path)
-            .font(ZipicTheme.TypeScale.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle).textSelection(.enabled)
+          HStack(spacing: ZipicTheme.Space.sm) {
+            Text(url.path)
+              .font(ZipicTheme.TypeScale.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle).textSelection(.enabled)
+            Button(AppStrings.revealInFinder, action: onReveal)
+              .font(ZipicTheme.TypeScale.caption)
+              .buttonStyle(WorkbenchButtonStyle())
+              .fixedSize()
+          }
         }
 
         if let note = item.noteText, !note.isEmpty {
           Text(note)
             .font(ZipicTheme.TypeScale.caption)
-            .foregroundStyle(.secondary)
-        }
-
-        if item.outputURL != nil {
-          Button(AppStrings.revealInFinder, action: onReveal)
-            .font(ZipicTheme.TypeScale.caption)
-            .buttonStyle(.link)
+            .foregroundStyle(.secondary).textSelection(.enabled)
         }
 
         if let point = item.restorePoint {
@@ -353,7 +394,7 @@ private struct JobRowView: View {
     }
     .padding(ZipicTheme.Space.lg)
     .background(
-      .regularMaterial, in: RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
+      ZipicTheme.card, in: RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
     )
     .overlay(
       RoundedRectangle(cornerRadius: ZipicTheme.Radius.lg, style: .continuous)
@@ -373,12 +414,13 @@ private struct JobRowView: View {
           RoundedRectangle(cornerRadius: ZipicTheme.Radius.md, style: .continuous)
             .fill(Color.secondary.opacity(0.08))
           Image(systemName: "photo")
-            .font(.system(size: 22))
+            .font(ZipicTheme.TypeScale.title)
             .foregroundStyle(.secondary)
         }
       }
     }
-    .frame(width: 88, height: 88)
+    .frame(width: ZipicTheme.thumb, height: ZipicTheme.thumb)
+    .accessibilityHidden(true)
     .clipShape(RoundedRectangle(cornerRadius: ZipicTheme.Radius.md, style: .continuous))
   }
 }
@@ -395,6 +437,7 @@ private struct MetricLabel: View {
       Text(value).monospacedDigit().textSelection(.enabled)
         .font(ZipicTheme.TypeScale.caption.weight(.medium))
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -410,7 +453,9 @@ private struct LabeledInput: View {
         .font(ZipicTheme.TypeScale.body)
       TextField(placeholder, text: $text)
         .textFieldStyle(.roundedBorder)
-        .frame(minWidth: 48, idealWidth: 92, maxWidth: 120)
+        .controlSize(.large)
+        .frame(minWidth: ZipicTheme.Layout.inputMin, idealWidth: ZipicTheme.Layout.inputIdeal,
+               maxWidth: ZipicTheme.Layout.inputMax)
         .accessibilityLabel(title)
       if let suffix {
         Text(suffix)
@@ -427,28 +472,21 @@ private struct RadioRow<Option: Hashable>: View {
   let label: (Option) -> String
 
   var body: some View {
-    HStack(alignment: .center, spacing: ZipicTheme.Space.md) {
-      Text(title)
-        .font(ZipicTheme.TypeScale.body)
-        .fixedSize()
-
-      ForEach(options, id: \.self) { option in
-        Button {
-          selection = option
-        } label: {
-          HStack(spacing: ZipicTheme.Space.sm) {
-            Image(systemName: selection == option ? "largecircle.fill.circle" : "circle")
-              .foregroundStyle(selection == option ? Color.accentColor : Color.secondary)
-            Text(label(option))
-              .foregroundStyle(.primary)
-          }
-          .font(ZipicTheme.TypeScale.body)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selection == option ? [.isSelected] : [])
-      }
-
-      Spacer(minLength: 0)
+    ViewThatFits(in: .horizontal) {
+      picker.pickerStyle(.radioGroup).horizontalRadioGroupLayout().fixedSize()
+      picker.pickerStyle(.menu)
     }
+    .frame(maxWidth: .infinity, minHeight: ZipicTheme.control, alignment: .leading)
+  }
+
+  private var picker: some View {
+    Picker(title, selection: $selection) {
+      ForEach(options, id: \.self) { option in
+        Text(label(option)).tag(option)
+      }
+    }
+    .labelsHidden()
+    .accessibilityLabel(title)
+    .font(ZipicTheme.TypeScale.body)
   }
 }

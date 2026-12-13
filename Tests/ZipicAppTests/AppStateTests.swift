@@ -176,6 +176,7 @@ struct AppStateTests {
         await gate.release("a.svg")
         try await until { !s.isBusy }
         #expect(s.jobs.map(\.state) == [.completed, .cancelled, .completed])
+        #expect(s.finishedCount == 1 && s.batchCount == 1)
         let realOutput = try #require(s.jobs[0].outputURL)
         #expect(try Data(contentsOf: realOutput) == Data("written".utf8))
         #expect(await gate.calls.map(\.name) == ["a.svg", "c.svg"])
@@ -299,5 +300,130 @@ struct AppStateTests {
         #expect(item.savedText == AppStrings.sizeChange(original: Int64(prior.count), output: Int64(output.count)))
         #expect(item.dimensionsText == "40 × 20")
         #expect(try Data(contentsOf: file) == prior)
+    }
+}
+
+private extension Fixture {
+    func png(_ name: String) throws -> URL {
+        // A generated 4 × 3 RGB image, no external fixtures.
+        let bytes = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGMI8jWEIwacHAC/0wnBi55ylgAAAABJRU5ErkJggg=="))
+        let file = root.appendingPathComponent(name + ".png")
+        try bytes.write(to: file)
+        return file
+    }
+
+    func concurrent(_ gate: Gate, memory: UInt64 = 256 << 20) -> AppState {
+        AppState(defaults: defaults, temporaryDirectory: root,
+                 compressor: { try await gate.run($0) }, preview: { _ in nil },
+                 limits: .init(workers: 2, memory: memory))
+    }
+}
+
+extension AppStateTests {
+    @Test func boundedWorkersKeepRowsInOrderAndCanAppend() async throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let files = try ["a", "b", "c"].map { try f.png($0) }
+        let gate = Gate(hold: ["a.png", "b.png"])
+        let s = f.concurrent(gate)
+        s.importFiles(with: files)
+        try await until { await gate.calls.count == 2 }
+        #expect(s.jobs.map(\.state) == [.processing, .processing, .pending])
+        s.setting(\.qualityLevel).wrappedValue = 9
+        s.importFiles(with: [files[0], try f.png("d")])
+        await gate.release("b.png")
+        try await until { s.finishedCount == 3 }
+        #expect(s.jobs.map(\.state) == [.processing, .completed, .completed, .completed])
+        await gate.release("a.png")
+        try await until { !s.isBusy }
+        let calls = await gate.calls
+        #expect(calls.map(\.quality).sorted() == [3, 3, 3, 9])
+        #expect(await gate.peak == 2)
+        #expect(s.finishedCount == 4 && s.batchCount == 4)
+    }
+
+    @Test func stopCancelsEveryActiveWorkerAndClearsDuplicateIndex() async throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let files = try ["a", "b", "c"].map { try f.png($0) }
+        let gate = Gate(hold: ["a.png", "b.png"])
+        let s = f.concurrent(gate)
+        s.importFiles(with: files)
+        try await until { await gate.calls.count == 2 }
+        s.stop()
+        s.importFiles(with: [try f.png("d")])
+        #expect(s.isStopping)
+        await gate.release("a.png")
+        await gate.release("b.png")
+        try await until { !s.isBusy }
+        #expect(s.jobs.map(\.state) == [.cancelled, .cancelled, .cancelled, .completed])
+        #expect(s.finishedCount == 1 && s.batchCount == 1)
+        s.clearJobs()
+        s.importFiles(with: files)
+        try await until { !s.isBusy }
+        #expect(s.jobs.count == 3 && s.finishedCount == 3)
+    }
+
+    @Test func cancelledMemoryWaitersDoNotPreventRetry() async throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let files = try ["a", "b"].map { try f.png($0) }
+        let gate = Gate(hold: ["a.png", "b.png"])
+        let s = f.concurrent(gate, memory: 1)
+        s.importFiles(with: files)
+        try await until { await gate.calls.count == 1 }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(s.jobs.filter { $0.state == .processing }.count == 1)
+        s.stop()
+        await gate.release("a.png")
+        await gate.release("b.png")
+        try await until { !s.isBusy }
+        #expect(s.jobs.map(\.state) == [.cancelled, .cancelled])
+        s.recompressAll()
+        try await until { !s.isBusy }
+        #expect(s.finishedCount == 2)
+        #expect(await gate.peak == 1)
+    }
+
+    @Test func overwriteAlwaysRunsAlone() async throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let files = try ["a", "b"].map { try f.png($0) }
+        let gate = Gate(hold: ["a.png"])
+        let s = f.concurrent(gate)
+        try arm(s)
+        s.importFiles(with: files)
+        try await until { await gate.calls.count == 1 }
+        #expect(s.jobs.map(\.state) == [.processing, .pending])
+        await gate.release("a.png")
+        try await until { !s.isBusy }
+        #expect(await gate.peak == 1)
+        #expect(s.finishedCount == 2)
+    }
+
+    @Test func identicalOutputStemsAreSerializedEvenForDifferentFolders() async throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let file = try f.png("same")
+        let sub = f.root.appendingPathComponent("copy")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        let other = sub.appendingPathComponent(file.lastPathComponent)
+        try FileManager.default.copyItem(at: file, to: other)
+        let s = AppState(defaults: f.defaults, temporaryDirectory: f.root, preview: { _ in nil },
+                         limits: .init(workers: 2, memory: 64 << 20))
+        s.setting(\.saveMode).wrappedValue = .customFolder
+        s.setting(\.customDirectory).wrappedValue = f.root
+        s.setting(\.outputFormat).wrappedValue = .jpg
+        s.importFiles(with: [file, other])
+        try await until { !s.isBusy }
+        #expect(s.jobs.compactMap { $0.outputURL?.lastPathComponent } ==
+                ["same-compressed.jpg", "same-compressed-2.jpg"])
+        #expect(try Data(contentsOf: file) == Data(contentsOf: other))
+    }
+
+    @Test func oversizedDimensionsCannotOverflowMemoryEstimate() {
+        let limits = CompressionLimits(workers: 123, memory: .max)
+        #expect(limits.workers == 8)
+        #expect(limits.estimate(nil) == limits.memory)
+        for (w, h, size) in [(Int.max, 2, Int64(0)), (1, Int.max, 7), (16, 32, Int64.max)] {
+            let info = ImageMetadata(pixelWidth: w, pixelHeight: h, fileSize: size, isAnimated: false, sourceFormat: .png)
+            #expect(limits.estimate(info) == limits.memory)
+        }
     }
 }

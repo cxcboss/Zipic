@@ -29,5 +29,11 @@ plutil -lint "$INFO" >/dev/null
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO")" == "$VERSION" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO")" == '14.0' ]]
 [[ "$(lipo -archs "$EXECUTABLE")" == 'arm64' ]]
+SDK_VERSION="${ZIPIC_RELEASE_SDK:-$(xcrun --sdk macosx --show-sdk-version)}"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$INFO")" == "macosx$SDK_VERSION" ]]
+BUILD="$(xcrun vtool -show-build "$EXECUTABLE")"
+echo "$BUILD"
+[[ "$(awk '$1 == "sdk" { print $2 }' <<< "$BUILD")" == "$SDK_VERSION" ]]
+[[ "$(awk '$1 == "minos" { print $2 }' <<< "$BUILD")" == "14.0" ]]
 codesign --verify --deep --strict "$APP"
 echo "Verified Zipic $VERSION (arm64), archive checksum, resources and ad-hoc signature."

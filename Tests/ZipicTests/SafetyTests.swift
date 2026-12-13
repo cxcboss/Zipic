@@ -372,3 +372,35 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
         #expect(error.failureReason == "technical-diagnostic")
     }
 }
+
+@Test func sourceChangedDuringBudgetWaitIsNeverEncoded() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("replace.png")
+    try imageData("public.png").write(to: url)
+    let replacement = Data("new file".utf8)
+    let request = CompressionRequest(inputURL: url, originalURL: url, settings: .init(outputFormat: .jpg))
+    await #expect(throws: CompressionError.self) {
+        try await CompressionEngine.compress(request) { metadata in
+            #expect(metadata.pixelWidth == 96 && metadata.pixelHeight == 64)
+            try replacement.write(to: url, options: .atomic)
+        }
+    }
+    #expect(f.files == ["replace.png"])
+    #expect(try Data(contentsOf: url) == replacement)
+}
+
+@Test func invalidOutputSuffixCleansOnlyItsOwnStagingDirectory() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    let url = f.url("original.png"), sentinel = f.url(".zipic-existing")
+    let source = try imageData("public.png")
+    try source.write(to: url)
+    try FileManager.default.createDirectory(at: sentinel, withIntermediateDirectories: false)
+    let keep = sentinel.appendingPathComponent("keep")
+    try source.write(to: keep)
+    await #expect(throws: CompressionError.self) {
+        try await run(url, .init(outputFormat: .jpg, outputSuffix: "../unsafe"))
+    }
+    #expect(f.files == ["original.png", ".zipic-existing"])
+    #expect(try Data(contentsOf: url) == source)
+    #expect(try Data(contentsOf: keep) == source)
+}

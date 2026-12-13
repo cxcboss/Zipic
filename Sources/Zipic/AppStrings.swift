@@ -10,6 +10,14 @@ enum AppStrings {
     static var outputFolderMissing: String { ZipicL10n.string("no.output.folder.selected") }
     static var saveSection: String { ZipicL10n.string("saving") }
     static var appName: String { ZipicL10n.appName }
+    static var checkUpdates: String { ZipicL10n.string("update.check") }
+    static var checkingUpdates: String { ZipicL10n.string("update.checking") }
+    static var updateNow: String { ZipicL10n.string("update.now") }
+    static var updateLater: String { ZipicL10n.string("update.later") }
+    static var currentVersion: String { ZipicL10n.string("update.current") }
+    static var updateFailed: String { ZipicL10n.string("update.failed") }
+    static var openUpdateFailed: String { ZipicL10n.string("update.browser.failed") }
+    static func updateAvailable(_ version: String) -> String { ZipicL10n.format("update.available", version) }
     static var alertTitle: String { ZipicL10n.string("couldn.t.complete") }
     static var ok: String { ZipicL10n.string("ok") }
     static var cancel: String { ZipicL10n.string("cancel") }
@@ -22,7 +30,6 @@ enum AppStrings {
     static var height: String { ZipicL10n.string("height") }
     static var automatic: String { ZipicL10n.string("auto") }
     static var keepAspectRatio: String { ZipicL10n.string("keep.aspect.ratio") }
-    static var settings: String { ZipicL10n.string("compression.settings") }
     static var compressionMethod: String { ZipicL10n.string("compression.mode") }
     static var targetSize: String { ZipicL10n.string("target.size") }
     static var outputFormat: String { ZipicL10n.string("output.format") }

@@ -8,6 +8,10 @@ import QuickLookThumbnailing
 
 public enum CompressionEngine {
     public static func inspectImage(at url: URL) async throws -> ImageMetadata {
+        try inspect(at: url).metadata
+    }
+
+    private static func inspect(at url: URL) throws -> (metadata: ImageMetadata, svg: SVGRoot?) {
         try Task.checkCancellation()
         let fileSize = try fileSize(of: url)
         let format = sourceFormat(for: url, typeHint: nil)
@@ -16,13 +20,13 @@ public enum CompressionEngine {
             let text = try String(contentsOf: url, encoding: .utf8)
             guard let root = SVGRoot(text) else { throw CompressionError.unreadableImage(url) }
             let size = root.canvasSize
-            return ImageMetadata(
+            return (ImageMetadata(
                 pixelWidth: size?.width.pixelValue ?? 0,
                 pixelHeight: size?.height.pixelValue ?? 0,
                 fileSize: fileSize,
                 isAnimated: false,
                 sourceFormat: .svg
-            )
+            ), root)
         }
 
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [
@@ -44,13 +48,13 @@ public enum CompressionEngine {
         // Some system codecs expose an animated container as a single image.
         // Inspect chunk headers, not pixel data, so we never flatten it silently.
         let hasSequence = frameCount > 1 ? true : try containsAnimationChunk(url, format: detectedFormat)
-        return ImageMetadata(
+        return (ImageMetadata(
             pixelWidth: swapAxes ? height : width,
             pixelHeight: swapAxes ? width : height,
             fileSize: fileSize,
             isAnimated: hasSequence,
             sourceFormat: detectedFormat
-        )
+        ), nil)
     }
 
     public static func loadPreview(at url: URL, maxPixelSize: Int = 320) async -> NSImage? {
@@ -81,6 +85,15 @@ public enum CompressionEngine {
     }
 
     public static func compress(_ request: CompressionRequest) async throws -> CompressionResult {
+        try await compress(request, onInspection: nil)
+    }
+
+    /// Make admission decisions on actual header data, before allocating a
+    /// full-sized raster. The caller never supplies or caches trusted metadata.
+    public static func compress(
+        _ request: CompressionRequest,
+        onInspection: (@Sendable (ImageMetadata) async throws -> Void)?
+    ) async throws -> CompressionResult {
         var request = request
         if request.settings.saveMode == .overwriteOriginal {
             let url = request.originalURL
@@ -92,7 +105,15 @@ public enum CompressionEngine {
                 }
             }
         }
-        let metadata = try await inspectImage(at: request.inputURL)
+        let stamp = onInspection == nil ? nil : FileStamp(request.inputURL.resolvingSymlinksInPath())
+        let (metadata, svg) = try inspect(at: request.inputURL)
+        if let onInspection {
+            try await onInspection(metadata)
+            try Task.checkCancellation()
+            guard let stamp, stamp == FileStamp(request.inputURL.resolvingSymlinksInPath()) else {
+                throw CompressionError.commandFailed(ZipicL10n.string("original.changed.nothing.was.written"))
+            }
+        }
         if metadata.isAnimated && metadata.sourceFormat != .gif {
             throw CompressionError.commandFailed(ZipicL10n.string("multi.frame.image.left.unchanged.this.format.is.not.supported"))
         }
@@ -106,7 +127,7 @@ public enum CompressionEngine {
             notes.append(ZipicL10n.string("kept.gif.format.to.preserve.animation"))
         }
         if metadata.sourceFormat == .svg && codec == .svg {
-            return try await compressSVG(request: request, metadata: metadata, notes: notes)
+            return try await compressSVG(request: request, metadata: metadata, parsed: svg, notes: notes)
         }
         guard metadata.pixelWidth > 0, metadata.pixelHeight > 0 else {
             throw CompressionError.commandFailed(ZipicL10n.string("cannot.determine.the.canvas.size"))
@@ -120,10 +141,11 @@ public enum CompressionEngine {
 
 private extension CompressionEngine {
     static func compressSVG(
-        request: CompressionRequest, metadata: ImageMetadata, notes: [String]
+        request: CompressionRequest, metadata: ImageMetadata, parsed: SVGRoot?, notes: [String]
     ) async throws -> CompressionResult {
-        let text = try String(contentsOf: request.inputURL, encoding: .utf8)
-        guard let root = SVGRoot(text) else { throw CompressionError.unreadableImage(request.inputURL) }
+        guard let root = try parsed ?? SVGRoot(String(contentsOf: request.inputURL, encoding: .utf8)) else {
+            throw CompressionError.unreadableImage(request.inputURL)
+        }
         let sourceSize = root.canvasSize
         let resize = (request.settings.maxWidth ?? 0) > 0 || (request.settings.maxHeight ?? 0) > 0
         guard !resize || sourceSize != nil else {
@@ -184,13 +206,14 @@ private extension CompressionEngine {
 
                 for index in 0..<frameCount {
                     try Task.checkCancellation()
-                    guard let frame = CGImageSourceCreateImageAtIndex(source, index, nil) else {
-                        throw CompressionError.unreadableImage(request.inputURL)
+                    try autoreleasepool {
+                        guard let frame = CGImageSourceCreateImageAtIndex(source, index, nil) else {
+                            throw CompressionError.unreadableImage(request.inputURL)
+                        }
+                        let rendered = try render(cgImage: frame, targetSize: scaledSize, flattenAlpha: false)
+                        let frameProperties = CGImageSourceCopyPropertiesAtIndex(source, index, nil)
+                        CGImageDestinationAddImage(destination, rendered, frameProperties)
                     }
-
-                    let rendered = try render(cgImage: frame, targetSize: scaledSize, flattenAlpha: false)
-                    let frameProperties = CGImageSourceCopyPropertiesAtIndex(source, index, nil)
-                    CGImageDestinationAddImage(destination, rendered, frameProperties)
                 }
 
                 guard CGImageDestinationFinalize(destination) else {
@@ -257,6 +280,11 @@ private extension CompressionEngine {
         var bestData: Data?
         var bestPixelSize = baseTarget
         var mergedNotes = notes
+        // Reuse only the source container within this request; every new size
+        // is still sampled from the original, never from a previous reduction.
+        let source = metadata.sourceFormat == .svg ? nil : CGImageSourceCreateWithURL(request.inputURL as CFURL, [
+            kCGImageSourceShouldCache: false
+        ] as CFDictionary)
 
         repeat {
             try Task.checkCancellation()
@@ -267,6 +295,7 @@ private extension CompressionEngine {
 
             let raster = try await loadRasterImage(
                 from: request.inputURL,
+                source: source,
                 metadata: metadata,
                 targetSize: currentSize
             )
@@ -318,6 +347,7 @@ private extension CompressionEngine {
 
     static func loadRasterImage(
         from url: URL,
+        source: CGImageSource?,
         metadata: ImageMetadata,
         targetSize: CGSize
     ) async throws -> CGImage {
@@ -329,11 +359,7 @@ private extension CompressionEngine {
             return cgImage
         }
 
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [
-            kCGImageSourceShouldCache: false
-        ] as CFDictionary) else {
-            throw CompressionError.unreadableImage(url)
-        }
+        guard let source else { throw CompressionError.unreadableImage(url) }
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -712,24 +738,18 @@ extension CompressionEngine {
     /// Cancellation signals the active encoder rather than waiting for the
     /// remainder of a long WebP encoding pass.
     static func runProcess(executable: URL, arguments: [String]) async throws {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.standardError = pipe
-        let control = EncoderProcess(process)
+        let control = EncoderProcess(executable, arguments)
+        // Blocking pipe reads must not exhaust Swift's cooperative executor.
+        // Starting, draining and waiting all stay on the same dispatch worker.
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            try control.start()
-            var diagnostic = Data()
-            while let chunk = try pipe.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
-                diagnostic.append(chunk.prefix(max(0, 16_384 - diagnostic.count)))
+            let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: Result { try control.run() })
+                }
             }
-            process.waitUntilExit()
             try Task.checkCancellation()
-            guard process.terminationStatus == 0 else {
-                let message = String(decoding: diagnostic, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw CompressionError.encoderExit(process.terminationStatus, message)
-            }
+            try result.get()
         } onCancel: {
             control.cancel()
         }
@@ -740,10 +760,36 @@ extension CompressionEngine {
 /// Process start/cancel may race; serialize them so cancellation cannot miss
 /// a launch between a preflight check and the first blocking pipe read.
 private final class EncoderProcess: @unchecked Sendable {
-    private let process: Process, lock = NSLock()
+    private let process = Process(), pipe = Pipe(), lock = NSLock()
     private var cancelled = false
-    init(_ process: Process) { self.process = process }
-    func start() throws {
+
+    init(_ executable: URL, _ arguments: [String]) {
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardError = pipe
+    }
+
+    func run() throws {
+        try start()
+        var diagnostic = Data()
+        do {
+            while let chunk = try pipe.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
+                diagnostic.append(chunk.prefix(max(0, 16_384 - diagnostic.count)))
+            }
+        } catch {
+            try? pipe.fileHandleForReading.close()
+            cancel()
+            process.waitUntilExit()
+            throw error
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: diagnostic, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw CompressionError.encoderExit(process.terminationStatus, message)
+        }
+    }
+
+    private func start() throws {
         lock.lock(); defer { lock.unlock() }
         guard !cancelled else { throw CancellationError() }
         try process.run()

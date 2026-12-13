@@ -91,7 +91,7 @@ public enum OutputCodec: String, Sendable {
     }
 }
 
-public struct CompressionSettings: Codable, Sendable {
+public struct CompressionSettings: Codable, Sendable, Equatable {
     public var maxWidth: Int?
     public var maxHeight: Int?
     public var keepAspectRatio: Bool
