@@ -27,22 +27,30 @@ struct FinderSettings: View {
     @State private var registration: Bool?
 
     var body: some View {
-        Form {
-            Section {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(ZipicL10n.string("finder.title"), systemImage: "cursorarrow.click.2")
+                .font(.headline)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(ZipicL10n.string("finder.ratio"))
+                    Text(ZipicL10n.format("finder.goal", String(FinderCompression.normalizedRatio(ratio))))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
                 Picker(ZipicL10n.string("finder.ratio"), selection: $ratio) {
                     ForEach(FinderCompression.ratios, id: \.self) { option in
                         Text("\(option)×").tag(option)
                     }
                 }
-                .fixedSize()
-                Text(ZipicL10n.format("finder.goal", String(FinderCompression.normalizedRatio(ratio))))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text(ZipicL10n.string("finder.title"))
+                .labelsHidden()
+                .frame(width: 78)
             }
-            Section {
-                HStack {
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text(ZipicL10n.string("finder.route"))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
                     Button(ZipicL10n.string("finder.refresh")) {
                         registration = FinderRegistration.refresh(force: true)
                     }
@@ -51,10 +59,10 @@ struct FinderSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(ZipicL10n.string("finder.route")).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 410, height: 242)
+        .padding(22)
+        .frame(width: 438, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

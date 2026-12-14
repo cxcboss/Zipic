@@ -535,3 +535,45 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
     #expect((120...135).contains(Int(pixel[3])))
     #expect(pixel[0] > 110 && pixel[1] < 12 && pixel[2] < 12)
 }
+
+private actor QuickProgressCapture {
+    var finished: [Int] = []
+    func record(_ value: Int) { finished.append(value) }
+}
+
+@Test func finderMixedBatchPersistsSupportedOutputsAndCountsEachFailure() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let a = fixture.url("first.png"), b = fixture.url("second.JPG")
+    let c = fixture.url("broken.png"), d = fixture.url("also-broken.jpg")
+    let png = try imageData("public.png"), jpg = try imageData("public.jpeg")
+    try png.write(to: a)
+    try jpg.write(to: b)
+    try Data([1, 2]).write(to: c)
+    try Data([3, 4]).write(to: d)
+    let job = FinderCompression.Batch(files: [a, b, c, d], action: .copy, ratio: 3)
+    let capture = QuickProgressCapture()
+    let count = await job.run { completed, _ in await capture.record(completed) }
+    let steps = await capture.finished
+    #expect(steps == [1, 2, 3, 4])
+    #expect(count == 2)
+    #expect(try Data(contentsOf: a) == png)
+    #expect(try Data(contentsOf: b) == jpg)
+    #expect(fixture.files.contains("first-compressed.png"))
+    #expect(fixture.files.contains("second-compressed.jpg"))
+    #expect(fixture.files.count == 6)
+}
+
+@Test func finderInterruptedJPEGDoesNotReplaceOriginal() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let image = fixture.url("truncated.jpg")
+    let data = try imageData("public.jpeg")
+    let partial = Data(data.prefix(data.count / 2))
+    try partial.write(to: image)
+    let job = FinderCompression.Batch(files: [image], action: .replace, ratio: 3)
+    let count = await job.run { _, _ in }
+    #expect(count == 1)
+    #expect(try Data(contentsOf: image) == partial)
+    #expect(fixture.files == ["truncated.jpg"])
+}

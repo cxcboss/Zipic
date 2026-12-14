@@ -21,7 +21,7 @@ final class ProgressHUD {
         window.hidesOnDeactivate = false
         window.level = .floating
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle, .transient]
-        let surface = NSVisualEffectView(frame: window.contentView!.bounds)
+        let surface = NSVisualEffectView(frame: NSRect(origin: .zero, size: window.frame.size))
         surface.material = .popover
         surface.state = .active
         surface.wantsLayer = true

@@ -68,6 +68,11 @@ public enum FinderCompression {
             var request = CompressionRequest(inputURL: file, originalURL: file, settings: settings)
             request.quickRatio = ratio
             return try await CompressionEngine.compress(request, onInspection: { info in
+                // Reject oversized raster allocations before touching pixels.
+                let pixels = min(120_000_000, Int(ProcessInfo.processInfo.physicalMemory / 128))
+                if info.pixelHeight > 0 && info.pixelWidth > pixels / info.pixelHeight {
+                    throw CompressionError.unsupportedInput(file)
+                }
                 guard info.fileSize > 0, info.sourceFormat != .other,
                       !(info.isAnimated && format != .original),
                       action != .convert || (format == .jpg && info.sourceFormat == .png)
@@ -81,11 +86,11 @@ public enum FinderCompression {
         /// multiple heavy allocations for large/animated/unknown input.
         public func run(progress: @Sendable (Int, Int) async -> Void) async -> Int {
             var completed = 0, failed = 0
-            let workers = action == .replace || ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 2
+            let workers = files.count == 1 || action == .replace || ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 2
             var pending = files.makeIterator()
             while let first = pending.next() {
                 var group = [first]
-                if workers > 1, await canPair(first), let next = pending.next() {
+                if workers > 1, completed + 1 < files.count, await canPair(first), let next = pending.next() {
                     if await canPair(next) { group.append(next) }
                     else {
                         do { _ = try await process(first) } catch { failed += 1 }
@@ -93,6 +98,12 @@ public enum FinderCompression {
                         await progress(completed, files.count)
                         group = [next]
                     }
+                }
+                if group.count == 1 {
+                    do { _ = try await process(group[0]) } catch { failed += 1 }
+                    completed += 1
+                    await progress(completed, files.count)
+                    continue
                 }
                 await withTaskGroup(of: Bool.self) { tasks in
                     for file in group {

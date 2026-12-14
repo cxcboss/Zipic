@@ -344,9 +344,14 @@ private extension CompressionEngine {
               props[kCGImagePropertyPixelHeight] as? Int == bestPixelSize.height.pixelValue else {
             throw CompressionError.encodingFailed(codec)
         }
+        if quick, let source {
+            guard CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+                throw CompressionError.unreadableImage(request.inputURL)
+            }
+        }
         if quick && request.settings.saveMode == .overwriteOriginal {
-            guard let source, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-                  CGImageSourceCreateImageAtIndex(check, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil,
+            guard CGImageSourceCreateImageAtIndex(check, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil,
                   CGImageSourceGetStatusAtIndex(check, 0) == .statusComplete else {
                 throw CompressionError.unreadableImage(request.inputURL)
             }

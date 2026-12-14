@@ -106,6 +106,6 @@
 "finder.copy" = "壓縮不覆蓋";
 "finder.replace" = "壓縮覆蓋";
 "finder.webP" = "壓縮為 WebP";
-"finder.convert" = "壓縮並轉換";
+"finder.convert" = "壓縮並轉換格式";
 "finder.failed" = "壓縮失敗";
 "finder.failed.batch" = "%@ 個檔案壓縮失敗";

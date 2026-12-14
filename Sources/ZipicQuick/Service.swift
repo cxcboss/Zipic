@@ -20,8 +20,8 @@ enum ZipicQuick {
 @MainActor
 final class QuickService: NSObject, NSApplicationDelegate {
     private var shutdown: Task<Void, Never>?
-    private let hud = ProgressHUD()
-    private var waiting: [FinderCompression.Batch] = []
+    private lazy var hud = ProgressHUD()
+    private var waiting: [(job: FinderCompression.Batch, clicked: TimeInterval)] = []
     private var working = false
     private var menuOpen = false
     private var selected: FinderAction?
@@ -30,6 +30,7 @@ final class QuickService: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        log.notice("Provider registered ms: \((ProcessInfo.processInfo.systemUptime - self.started) * 1000, privacy: .public)")
         stopWhenIdle()
     }
 
@@ -50,6 +51,7 @@ final class QuickService: NSObject, NSApplicationDelegate {
     @objc(zipicQuick:userData:error:)
     func receive(_ pasteboard: NSPasteboard, userData: String?,
                  error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let received = ProcessInfo.processInfo.systemUptime
         let urls = Self.files(from: pasteboard)
         guard !urls.isEmpty else {
             error.pointee = ZipicL10n.string("finder.failed") as NSString
@@ -64,7 +66,7 @@ final class QuickService: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { [self] in
             selected = nil
             let menu = makeMenu(for: urls)
-            log.notice("Menu ready; process age ms: \((ProcessInfo.processInfo.systemUptime - self.started) * 1000, privacy: .public)")
+            log.notice("Service request to menu ready ms: \((ProcessInfo.processInfo.systemUptime - received) * 1000, privacy: .public)")
             menu.popUp(positioning: nil, at: anchor, in: nil)
             menuOpen = false
             guard let action = selected else { stopWhenIdle(); return }
@@ -109,18 +111,19 @@ final class QuickService: NSObject, NSApplicationDelegate {
     }
 
     private func enqueue(_ batch: FinderCompression.Batch) {
-        waiting.append(batch)
+        waiting.append((batch, clicked))
         if working { return }
         working = true
         Task {
             while !waiting.isEmpty {
-                let job = waiting.removeFirst()
+                let (job, selectedAt) = waiting.removeFirst()
                 hud.show(total: job.files.count)
-                log.notice("Choice to HUD order ms: \((ProcessInfo.processInfo.systemUptime - self.clicked) * 1000, privacy: .public)")
+                log.notice("Choice to HUD order ms: \((ProcessInfo.processInfo.systemUptime - selectedAt) * 1000, privacy: .public)")
                 let failed = await job.run { [weak self] completed, total in
                     await self?.hud.advance(completed, total: total)
                 }
                 hud.dismiss()
+                log.notice("Choice to finish ms: \((ProcessInfo.processInfo.systemUptime - selectedAt) * 1000, privacy: .public)")
                 if failed > 0 { showFailure(count: failed, total: job.files.count) }
             }
             working = false
