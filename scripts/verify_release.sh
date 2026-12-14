@@ -58,8 +58,9 @@ test -x "$FBIN"
 [[ "$(lipo -archs "$FBIN")" == arm64 ]]
 [[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
 [[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
+xcrun nm -g "$FBIN" | grep -F '_OBJC_CLASS_$_ZipicFinderExtension' >/dev/null
 codesign --verify --strict "$FINDER"
-codesign -d --entitlements - "$FINDER" > "$TEMP_DIR/finder-entitlements.plist"
+codesign -d --entitlements - --xml "$FINDER" | plutil -convert xml1 -o "$TEMP_DIR/finder-entitlements.plist" -
 python3 - "$TEMP_DIR/finder-entitlements.plist" "$ROOT_DIR/Resources/Finder/Entitlements.plist" <<'PYENT'
 import plistlib, sys
 with open(sys.argv[1], "rb") as actual, open(sys.argv[2], "rb") as expected:
