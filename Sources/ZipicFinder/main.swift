@@ -22,7 +22,14 @@ final class ZipicFinderExtension: FIFinderSync {
         guard menuKind == .contextualMenuForItems,
               let files = FIFinderSyncController.default().selectedItemURLs(),
               scope?.allowsMenu(for: files) == true, Thread.isMainThread else { return nil }
-        return MainActor.assumeIsolated { makeFinderMenu(for: files) }
+        // Finder's synchronous Objective-C callback arrives on the main
+        // thread. This box bridges only the isolation annotation; it is never
+        // captured by a Task or transferred to another thread.
+        return MainActor.assumeIsolated { MenuOnCallingThread(value: makeFinderMenu(for: files)) }.value
+    }
+
+    private struct MenuOnCallingThread: @unchecked Sendable {
+        let value: NSMenu
     }
 
     @MainActor
@@ -61,17 +68,13 @@ final class ZipicFinderExtension: FIFinderSync {
         let clicked = ProcessInfo.processInfo.systemUptime
         guard let scope, let selection = FIFinderSyncController.default().selectedItemURLs(),
               scope.allowsMenu(for: selection) else { return }
-        var seen = Set<URL>()
-        let files = selection.filter { seen.insert($0.standardizedFileURL).inserted }
-        let correctFormat = action != .convert || FinderCompression.conversion(for: files) != nil
-        let accepted = correctFormat ? files.filter(scope.safeInput) : []
-        let blocked = files.count - accepted.count
-        let job = FinderCompression.Batch(files: accepted, action: action, ratio: FinderSharedRatio.current())
-        let count = files.count, ratio = job.ratio
+        let job = FinderCompression.Batch(files: selection, action: action, ratio: FinderSharedRatio.current(),
+                                          validateInput: { scope.safeInput($0) })
+        let count = job.files.count, ratio = job.ratio
         log.notice("Native action \(action.rawValue, privacy: .public), files \(count, privacy: .public), ratio \(ratio, privacy: .public)")
         Task { @MainActor in
             _ = NSApplication.shared
-            Self.jobs.enqueue(job, rejected: blocked, clicked: clicked)
+            Self.jobs.enqueue(job, clicked: clicked)
         }
     }
 }

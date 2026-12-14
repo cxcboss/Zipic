@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 import UniformTypeIdentifiers
 import ZipicWebP
@@ -42,12 +41,15 @@ public enum FinderCompression {
         public let action: FinderAction
         public let ratio: Int
         let format: OutputFormat?
+        private let validateInput: (@Sendable (URL) -> Bool)?
 
-        public init(files: [URL], action: FinderAction, ratio: Int) {
+        public init(files: [URL], action: FinderAction, ratio: Int,
+                    validateInput: (@Sendable (URL) -> Bool)? = nil) {
             var seen = Set<URL>()
             self.files = files.filter { seen.insert($0.standardizedFileURL).inserted }
             self.action = action
             self.ratio = normalizedRatio(ratio)
+            self.validateInput = validateInput
             switch action {
             case .replace, .copy: format = .original
             case .webP: format = .webP
@@ -56,7 +58,9 @@ public enum FinderCompression {
         }
 
         public func process(_ file: URL) async throws -> CompressionResult {
-            guard let format, file.isFileURL else { throw CompressionError.unsupportedInput(file) }
+            guard let format, file.isFileURL, validateInput?(file) != false else {
+                throw CompressionError.unsupportedInput(file)
+            }
             let flags = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard flags.isRegularFile == true, flags.isSymbolicLink != true else {
                 throw CompressionError.unsupportedInput(file)
@@ -123,7 +127,7 @@ public enum FinderCompression {
         }
 
         private func canPair(_ url: URL) async -> Bool {
-            guard url.isFileURL, ["jpg", "jpeg", "png", "webp"].contains(url.pathExtension.lowercased()),
+            guard url.isFileURL, validateInput?(url) != false, ["jpg", "jpeg", "png", "webp"].contains(url.pathExtension.lowercased()),
                   let info = try? await CompressionEngine.inspectImage(at: url), !info.isAnimated,
                   info.pixelHeight > 0, info.pixelWidth > 0,
                   info.pixelWidth <= 8_000_000 / info.pixelHeight,

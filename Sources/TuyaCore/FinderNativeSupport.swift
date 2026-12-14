@@ -57,7 +57,13 @@ public struct FinderMenuScope: Sendable {
         let path = url.standardizedFileURL.pathComponents
         return directories.contains { directory in
             let components = directory.pathComponents
-            return path.count > components.count && path.starts(with: components)
+            guard path.count > components.count, path.starts(with: components) else { return false }
+            // Treat package contents as implementation details, even if the
+            // Finder user opened “Show Package Contents”.
+            let packageSuffixes: Set<String> = ["app", "appex", "bundle", "photoslibrary", "photolibrary", "framework", "rtfd"]
+            return !path.dropFirst(components.count).dropLast().contains {
+                packageSuffixes.contains(($0 as NSString).pathExtension.lowercased())
+            }
         }
     }
 
@@ -112,29 +118,29 @@ public enum FinderActionMenu {
 @MainActor
 public final class NativeFinderJobs {
     private lazy var hud = ProgressHUD()
-    private var pending: [(FinderCompression.Batch, Int, TimeInterval)] = []
+    private var pending: [(FinderCompression.Batch, TimeInterval)] = []
     private var busy = false
     private let log = Logger(subsystem: "tech.xinxiao.zipic", category: "FinderNative")
 
     public init() {}
 
-    public func enqueue(_ batch: FinderCompression.Batch, rejected: Int, clicked: TimeInterval) {
-        pending.append((batch, rejected, clicked))
+    public func enqueue(_ batch: FinderCompression.Batch, clicked: TimeInterval) {
+        pending.append((batch, clicked))
         guard !busy else { return }
         busy = true
         Task {
             while !pending.isEmpty {
-                let (job, blocked, selectedAt) = pending.removeFirst()
-                let total = job.files.count + blocked
+                let (job, selectedAt) = pending.removeFirst()
+                let total = job.files.count
                 guard total > 0 else { continue }
                 hud.show(total: total)
                 log.notice("Choice to HUD order ms: \((ProcessInfo.processInfo.systemUptime - selectedAt) * 1000, privacy: .public)")
                 let failures = await job.run { [weak self] completed, _ in
-                    await self?.hud.advance(completed + blocked, total: total)
+                    await self?.hud.advance(completed, total: total)
                 }
                 hud.dismiss()
                 log.notice("Choice to finish ms: \((ProcessInfo.processInfo.systemUptime - selectedAt) * 1000, privacy: .public)")
-                if failures + blocked > 0 { showFailure(failures + blocked, total: total) }
+                if failures > 0 { showFailure(failures, total: total) }
             }
             busy = false
         }
