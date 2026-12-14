@@ -1,4 +1,5 @@
 import SwiftUI
+import TuyaCore
 
 @main
 struct ZipicApp: App {
@@ -12,7 +13,10 @@ struct ZipicApp: App {
         WindowGroup(AppStrings.appName) {
             MainWindowView(state: state)
                 .frame(minWidth: 650, minHeight: 550)
-                .task { FinderRegistration.refresh() }
+                .task {
+                    FinderSharedRatio.publish(UserDefaults.standard.integer(forKey: FinderCompression.settingKey))
+                    FinderRegistration.refresh()
+                }
                 .task(id: idle) {
                     guard idle else { return }
                     // Keep networking and prompts off the first paint and out of active jobs.

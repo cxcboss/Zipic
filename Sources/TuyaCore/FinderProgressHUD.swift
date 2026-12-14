@@ -1,10 +1,10 @@
 import AppKit
-import TuyaCore
 
 /// Native, non-activating fallback. Never reserves screen space or simulates
 /// system Live Activities. No mouse interception, Dock window or success toast.
 @MainActor
-final class ProgressHUD {
+public final class ProgressHUD {
+    public init() {}
     private let indicator = NSProgressIndicator()
     private let title = NSTextField(labelWithString: ZipicL10n.string("compressing"))
     private let count = NSTextField(labelWithString: "")
@@ -51,7 +51,7 @@ final class ProgressHUD {
         return window
     }
 
-    func show(total: Int) {
+    public func show(total: Int) {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         guard let frame = screen?.visibleFrame else { return }
         panel.setFrameTopLeftPoint(NSPoint(x: floor(frame.midX - panel.frame.width / 2), y: frame.maxY - 8))
@@ -61,11 +61,11 @@ final class ProgressHUD {
         panel.displayIfNeeded()
     }
 
-    func advance(_ completed: Int, total: Int) {
+    public func advance(_ completed: Int, total: Int) {
         count.stringValue = "\(completed) / \(total)"
     }
 
-    func dismiss() {
+    public func dismiss() {
         indicator.stopAnimation(nil)
         panel.orderOut(nil)
     }

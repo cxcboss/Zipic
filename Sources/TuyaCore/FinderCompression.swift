@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import UniformTypeIdentifiers
 import ZipicWebP
@@ -137,6 +138,9 @@ public enum QuickPreferences {
     /// production app's settings.
     public static var appDomain: String {
         let id = Bundle.main.bundleIdentifier ?? "tech.xinxiao.zipic"
-        return id.hasSuffix(".quick") ? String(id.dropLast(6)) : id
+        for suffix in [".quick", ".finder"] where id.hasSuffix(suffix) {
+            return String(id.dropLast(suffix.count))
+        }
+        return id
     }
 }

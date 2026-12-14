@@ -109,3 +109,6 @@
 "finder.convert" = "Compress and Convert";
 "finder.failed" = "Compression Failed";
 "finder.failed.batch" = "Failed to compress %@ file(s)";
+
+"finder.native.scope" = "On Downloads and Pictures, right-click → Zipic. Enable the Finder extension once.";
+"finder.native.enable" = "Open Finder Extension Settings";

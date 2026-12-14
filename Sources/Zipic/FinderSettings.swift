@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import FinderSync
 import SwiftUI
 import TuyaCore
 
@@ -28,8 +29,15 @@ struct FinderSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label(ZipicL10n.string("finder.title"), systemImage: "cursorarrow.click.2")
-                .font(.headline)
+            Label(ZipicL10n.string("finder.title"), systemImage: "cursorarrow.click.2").font(.headline)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(ZipicL10n.string("finder.native.scope"))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(ZipicL10n.string("finder.native.enable")) {
+                    FIFinderSyncController.showExtensionManagementInterface()
+                }
+            }
+            Divider()
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(ZipicL10n.string("finder.ratio"))
@@ -64,5 +72,8 @@ struct FinderSettings: View {
         .padding(22)
         .frame(width: 438, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: ratio, initial: true) { _, newValue in
+            FinderSharedRatio.publish(newValue)
+        }
     }
 }
