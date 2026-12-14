@@ -1,0 +1,92 @@
+name: Publish verified Zipic 1.3.1 archive
+on:
+  push:
+    branches: [publish/zipic-finder-native-v1.3.1-once]
+permissions: {}
+concurrency:
+  group: Zipic-native-publish-131
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'cxcboss/Zipic' && github.ref == 'refs/heads/publish/zipic-finder-native-v1.3.1-once' && github.actor == 'cxcboss' && !github.event.deleted
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify native build identity and publish once
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=cxcboss/Zipic
+          tag=v1.3.1
+          name=Zipic-arm64.zip
+          source=e2d013fdba85607c2bfb874b6cd02e7694f6d890
+          ci=ed653496d899dd54429588532632c3ddc47047ab
+          checked=49225728299
+          artifact=16721794904
+          outer=714e7f6cda95e4dedcacffbb91136b03c82eee934b558233e9b6ec57bdc49307
+          digest=e7e70a9bc4b943d233479b2e38b62a19de695c97f523b577f6b986d046fce799
+          bytes=3109653
+          base="repos/$repo"
+          test "$GITHUB_REPOSITORY" = "$repo"
+          test "$GITHUB_ACTOR" = cxcboss
+          test "$GITHUB_REF" = refs/heads/publish/zipic-finder-native-v1.3.1-once
+          test "$(gh api "$base/commits/main" --jq .sha)" = "$source"
+          tmp="$(mktemp -d)"
+          gh api "$base/actions/runs/$checked" |
+            jq -e --arg ci "$ci" '.head_sha == $ci and .head_branch == "verify/zipic-finder-native-v1.3.1" and .event == "push" and .conclusion == "success"' >/dev/null
+          for s in "$source" "$ci"; do
+            t="$(gh api "$base/commits/$s" --jq .commit.tree.sha)"
+            gh api "$base/git/trees/$t?recursive=1" > "$tmp/$s.tree"
+            jq -e '.truncated == false and (.tree | length > 40)' "$tmp/$s.tree" >/dev/null
+            jq -Sc '.tree[] | select(.type != "tree" and .path != ".github/workflows/verify-native-menu.yml") | {path,mode,sha}' "$tmp/$s.tree" > "$tmp/$s.entries"
+          done
+          cmp "$tmp/$source.entries" "$tmp/$ci.entries"
+          echo "Verified release sources and build sources match."
+          gh api "$base/actions/artifacts/$artifact" |
+            jq -e --arg digest "sha256:$outer" --arg ci "$ci" --argjson run "$checked" '.name == "zipic-1.3.1-native-arm64" and .expired == false and .digest == $digest and .workflow_run.head_sha == $ci and .workflow_run.id == $run' >/dev/null
+          gh api "$base/actions/artifacts/$artifact/zip" > "$tmp/artifact.zip"
+          printf '%s  %s\n' "$outer" "$tmp/artifact.zip" | sha256sum -c
+          test "$(unzip -Z1 "$tmp/artifact.zip")" = "$name"
+          unzip -p "$tmp/artifact.zip" "$name" > "$tmp/$name"
+          printf '%s  %s\n' "$digest" "$tmp/$name" | sha256sum -c
+          test "$(wc -c < "$tmp/$name")" -eq "$bytes"
+          unzip -tq "$tmp/$name"
+          test -z "$(gh api --paginate "$base/tags?per_page=100" --jq '.[] | select(.name == "v1.3.1") | .name')"
+          gh api --paginate --slurp "$base/releases?per_page=100" > "$tmp/before.json"
+          jq -e '[.[][] | select(.tag_name == "v1.3.1")] | length == 0' "$tmp/before.json" >/dev/null
+          cat > "$tmp/notes.md" <<'NOTES'
+          ## 访达右键 → 图缩 ▸
+
+          把 Zipic.app 移到「应用程序」并打开一次。到图缩设置（⌘,）点「打开访达扩展设置」并启用扩展。
+
+          在本地「下载」或「图片」里选中图片，**右键 → 图缩 ▸** 直接选择压缩方式。不用先点「服务」，也不会打开工作台。全选 JPG/JPEG 或全选 PNG 才显示格式互转；其他目录仍可用「右键 → 服务 → 图缩…」。
+
+          首次在「下载」中使用，macOS 可能询问是否允许图缩访问该文件夹。不想授权，可在本地「图片」目录使用一级菜单；不需要全磁盘访问。
+
+          安装包仍是 Zipic-arm64.zip，适用 Apple Silicon、macOS 14+；签名未做 Apple 公证。**右键压缩覆盖不进入工作台撤销列表**。
+
+          [完整使用说明](https://github.com/cxcboss/Zipic/blob/v1.3.1/docs/RELEASE-1.3.1.md)
+          NOTES
+          test "$(gh api "$base/commits/main" --jq .sha)" = "$source"
+          gh release create "$tag" --repo "$repo" --target "$source" --draft --title '图缩 1.3.1 · 访达一级菜单' --notes-file "$tmp/notes.md" "$tmp/$name"
+          rid=
+          for n in 1 2 3 4 5; do
+            gh api --paginate --slurp "$base/releases?per_page=100" > "$tmp/releases.json"
+            rid="$(jq -r --arg source "$source" --arg digest "sha256:$digest" --argjson bytes "$bytes" '[.[][] | select(.tag_name == "v1.3.1" and .draft == true and .prerelease == false and .target_commitish == $source and (.assets | length == 1) and (.assets[0] | .name == "Zipic-arm64.zip" and .state == "uploaded" and .size == $bytes and .digest == $digest))] | if length == 1 then .[0].id else "" end' "$tmp/releases.json")"
+            [[ "$rid" =~ ^[0-9]+$ ]] && break
+            sleep 2
+          done
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          gh api --method PATCH "$base/releases/$rid" -F draft=false -f make_latest=true --jq '{id,tag_name,draft,html_url}'
+          test "$(gh api "$base/commits/$tag" --jq .sha)" = "$source"
+          url="https://github.com/$repo/releases/download/$tag/$name"
+          gh api "$base/releases/latest" |
+            jq -e --arg url "$url" '.tag_name == "v1.3.1" and .published_at != null and .draft == false and .prerelease == false and (.assets | length == 1) and .assets[0].browser_download_url == $url' >/dev/null
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors --max-time 30 --output "$tmp/public.zip" "$url"
+          printf '%s  %s\n' "$digest" "$tmp/public.zip" | sha256sum -c
+          printf 'Verified ZIP from the public GitHub URL: %s\n' "$url"
