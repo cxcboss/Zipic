@@ -55,9 +55,9 @@ public enum FinderCompression {
         }
 
         public func process(_ file: URL) async throws -> CompressionResult {
-            guard let format, file.isFileURL,
-                  try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
-                  try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+            guard let format, file.isFileURL else { throw CompressionError.unsupportedInput(file) }
+            let flags = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard flags.isRegularFile == true, flags.isSymbolicLink != true else {
                 throw CompressionError.unsupportedInput(file)
             }
             let settings = CompressionSettings(

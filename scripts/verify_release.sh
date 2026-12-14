@@ -48,7 +48,7 @@ test -x "$QBIN"
 [[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
 [[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
 for binary in "$QBIN" "$EXECUTABLE"; do
-  if otool -L "$binary" | grep -E '/opt/homebrew|/usr/local|/Users/'; then exit 1; fi
+  if otool -L "$binary" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|/Users/'; then exit 1; fi
 done
 for lang in en zh-Hans zh-Hant; do
   plutil -lint "$QUICK/Contents/Resources/$lang.lproj/ServicesMenu.strings"

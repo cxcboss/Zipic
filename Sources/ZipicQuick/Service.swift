@@ -83,7 +83,12 @@ final class QuickService: NSObject, NSApplicationDelegate {
                                  (.webP, "globe"), (.convert, "arrow.left.arrow.right"), (.replace, "arrow.triangle.2.circlepath")] {
             guard supported.contains(action) else { continue }
             if action == .replace { menu.addItem(.separator()) }
-            let title = ZipicL10n.string("finder." + action.rawValue)
+            let title = switch action {
+            case .replace: ZipicL10n.string("finder.replace")
+            case .copy: ZipicL10n.string("finder.copy")
+            case .webP: ZipicL10n.string("finder.webP")
+            case .convert: ZipicL10n.string("finder.convert")
+            }
             let item = menu.addItem(withTitle: title, action: #selector(choose(_:)), keyEquivalent: "")
             item.representedObject = action.rawValue
             item.target = self
