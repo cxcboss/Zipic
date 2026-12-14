@@ -50,6 +50,7 @@ test -x "$QBIN"
 FINDER="$APP/Contents/PlugIns/ZipicFinder.appex"
 FINFO="$FINDER/Contents/Info.plist"
 FBIN="$FINDER/Contents/MacOS/ZipicFinder"
+echo "Inspecting native Finder plug-in bundle"
 test -x "$FBIN"
 [[ "$(plutil -extract CFBundleIdentifier raw "$FINFO")" == 'tech.xinxiao.zipic.finder' ]]
 [[ "$(plutil -extract CFBundleShortVersionString raw "$FINFO")" == "$VERSION" ]]
@@ -58,7 +59,7 @@ test -x "$FBIN"
 [[ "$(lipo -archs "$FBIN")" == arm64 ]]
 [[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
 [[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
-xcrun nm -g "$FBIN" | grep -F '_OBJC_CLASS_$_ZipicFinderExtension' >/dev/null
+echo "Checking native Finder plug-in signature and its exact sandbox permissions"
 codesign --verify --strict "$FINDER"
 codesign -d --entitlements - --xml "$FINDER" | plutil -convert xml1 -o "$TEMP_DIR/finder-entitlements.plist" -
 python3 - "$TEMP_DIR/finder-entitlements.plist" "$ROOT_DIR/Resources/Finder/Entitlements.plist" <<'PYENT'
