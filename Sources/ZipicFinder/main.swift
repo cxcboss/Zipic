@@ -25,11 +25,14 @@ final class ZipicFinderExtension: FIFinderSync {
         // Finder's synchronous Objective-C callback arrives on the main
         // thread. This box bridges only the isolation annotation; it is never
         // captured by a Task or transferred to another thread.
-        return MainActor.assumeIsolated { MenuOnCallingThread(value: makeFinderMenu(for: files)) }.value
+        let receiver = OnCallingThread(value: self)
+        return MainActor.assumeIsolated {
+            OnCallingThread(value: receiver.value.makeFinderMenu(for: files))
+        }.value
     }
 
-    private struct MenuOnCallingThread: @unchecked Sendable {
-        let value: NSMenu
+    private struct OnCallingThread<T>: @unchecked Sendable {
+        let value: T
     }
 
     @MainActor
