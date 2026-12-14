@@ -58,24 +58,11 @@ jobs:
           printf '%s  %s\n' "$inner" "$tmp/$asset" | sha256sum -c
           test "$(wc -c < "$tmp/$asset")" -eq "$size"
           unzip -tq "$tmp/$asset"
-          test -z "$(gh api --paginate "$base/tags?per_page=100" --jq '.[] | select(.name == "v1.3.0") | .name')"
-          gh api --paginate --slurp "$base/releases?per_page=100" > "$tmp/before.json"
-          jq -e '[.[][] | select(.tag_name == "v1.3.0")] | length == 0' "$tmp/before.json" >/dev/null
-          cat > "$tmp/notes.md" <<'RELEASE'
-          将图缩移到「应用程序」并打开一次。随后在访达选中图片，**右键 → 服务 → 图缩…**，选操作即可，无需打开工作台。
-
-          - 支持压缩覆盖、压缩不覆盖、压缩成 WebP。全选 JPG/JPEG 或全选 PNG 还可一键互转；混选时自动隐藏互转。
-          - 默认 3×，在「设置」中可调 1–10×。尽量压至目标体积，不缩小像素尺寸；无损 PNG 与格式转换不保证体积减小。
-          - 顶部小浮窗不抢焦点，完成即消失；批量失败只提示一次。无需另装 WebP 工具。
-          - 副本自动避让重名。**压缩覆盖不进工作台恢复列表**，重要照片建议保留原件；PNG 转 JPG 时透明区域铺白。
-
-          [使用与验证说明](https://github.com/cxcboss/Zipic/blob/v1.3.0/docs/RELEASE-1.3.0.md)
-
-          Apple Silicon · macOS 14+ · ad-hoc 签名，未做 Apple 公证。下载下方 Zipic-arm64.zip 即可。
-          RELEASE
+          tagged="$(gh api --paginate "$base/tags?per_page=100" --jq '.[] | select(.name == "v1.3.0") | .name')"
+          test -z "$tagged"
           test "$(gh api "$base/commits/main" --jq .sha)" = "$prod"
-          gh release create "$tag" --repo "$repo" --draft --target "$prod" --title '图缩 1.3.0 · 访达右键压缩' --notes-file "$tmp/notes.md" "$tmp/$asset"
           gh api --paginate --slurp "$base/releases?per_page=100" > "$tmp/releases.json"
+          jq -c --arg prod "$prod" '.[][] | select(.target_commitish == $prod or .tag_name == "v1.3.0") | {id,tag_name,draft,prerelease,target_commitish,assets:[.assets[]|{name,state,size,digest}]}' "$tmp/releases.json"
           jq -e '[.[][] | select(.tag_name == "v1.3.0")] | if length == 1 then .[0] else error("Unexpected draft count") end' "$tmp/releases.json" > "$tmp/release.json"
           jq '{id,tag_name,draft,prerelease,target_commitish,assets:[.assets[]|{name,state,size,digest}]}' "$tmp/release.json"
           jq -e --arg target "$prod" --arg name "$asset" --arg digest "sha256:$inner" --argjson bytes "$size" '.tag_name == "v1.3.0" and .target_commitish == $target and .draft == true and .prerelease == false and (.assets | length == 1) and (.assets[0] | .name == $name and .state == "uploaded" and .size == $bytes and .digest == $digest)' "$tmp/release.json" >/dev/null
