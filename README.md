@@ -8,16 +8,29 @@ Zipic 是一个使用 `SwiftUI + AppKit + ImageIO` 编写的原生 macOS 图片�
 
 ![图缩中文工作台](docs/screenshots/workbench-zh-Hans.png)
 
-[1.2.0 同机对照方法](scripts/benchmark/QUEUE.md) · [1.1.1 历史实测](docs/RELEASE-1.1.1.md)
+[1.3.0 访达快捷操作与验证](docs/RELEASE-1.3.0.md) · [1.2.0 同机对照方法](scripts/benchmark/QUEUE.md) · [1.1.1 历史实测](docs/RELEASE-1.1.1.md)
 
-## 功能
+## 右键压缩
+
+把解压后的 `Zipic.app` 移到“应用程序”，打开一次即可退出。以后在访达选中一张或多张图片，**右键 → 服务 → 图缩…**，在指针旁选择操作，不会打开工作台。
+
+| 操作 | 结果 |
+| --- | --- |
+| 压缩不覆盖 | 在原目录生成 `照片-compressed.jpg`；重名会加 `-2` 等编号。 |
+| 压缩成 WebP | 另存为 `照片.webp`，支持静态透明图片，内置编码器。 |
+| 压缩并格式转换 | 全选 JPG/JPEG 时转 PNG；全选 PNG 时转 JPG，透明区域铺白。混合格式不显示这一项。 |
+| 压缩覆盖 | 只在原格式的结果更小时替换原文件。**不进入工作台恢复列表**，重要照片请先选“不覆盖”。 |
+
+默认目标 **3×**。按 `⌘,` 打开图缩设置，可调为 1–10×。3× 表示尝试把文件压到原体积的三分之一，不缩小像素尺寸。已压缩图片、无损 PNG 和跨格式转换不保证达到该目标。处理时屏幕上方显示小进度浮窗，完成即消失；失败时只提示一次，并汇总失败数。找不到入口时，先在图缩设置中点“刷新右键菜单”。[详细说明](docs/RELEASE-1.3.0.md)
+
+## 工作台功能
 
 - 拖拽或手动选择图片后自动开始压缩，持续添加文件也会排入同一队列，可停止或重试
 - 批量处理 `JPG / PNG / GIF / SVG / WebP / HEIC / TIFF / BMP`
 - 支持设置宽度、高度，并可保持原始宽高比
 - 支持按压缩强度或目标文件大小压缩
 - 默认原格式，支持转换为 `WebP`、`PNG`、`JPG`；HEIC/TIFF/BMP 原格式取决于系统编码器
-- 默认保留原图，在原目录另存；同名输出自动避让。覆盖原图须本次会话确认，可在当前列表恢复备份
+- 默认保留原图，在原目录另存；同名输出自动避让。在工作台覆盖原图须本次会话确认，可在当前列表恢复备份
 - 自动跟随系统浅色和深色模式
 - 空闲时每天至多自动检查一次 GitHub 正式版，也可从应用菜单手动检查。确认更新后由默认浏览器直接下载安装包，不上传图片。
 - 静态图片根据 CPU 和内存预算限量并行；覆盖、恢复、动画与矢量图按序处理。不变小的同尺寸同格式图片保留原文件
@@ -46,8 +59,10 @@ open .build/arm64-apple-macosx/debug/Zipic
 
 ## 打包
 
+需要完整打包才能测试访达服务和内置 WebP。脚本会下载并校验 [libwebp 1.6.0 源码](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz)，也可设置 `ZIPIC_WEBP_SOURCE` 指向同一压缩包的绝对路径。使用已打包的应用不需要另装依赖。
+
 ```bash
-./build_app.sh
+ZIPIC_RELEASE_SDK=27.2 ZIPIC_RUN_TESTS=1 ./build_app.sh
 ./scripts/verify_release.sh
 ```
 
@@ -60,6 +75,7 @@ open .build/arm64-apple-macosx/debug/Zipic
 
 ## 实现说明
 
+- 访达服务与动态菜单在 [Sources/ZipicQuick](Sources/ZipicQuick)，批量策略在 [FinderCompression.swift](Sources/TuyaCore/FinderCompression.swift)
 - 核心压缩逻辑在 [Sources/TuyaCore/CompressionEngine.swift](Sources/TuyaCore/CompressionEngine.swift)
 - 界面状态管理在 [Sources/Zipic/AppState.swift](Sources/Zipic/AppState.swift)
 - 主窗口布局在 [Sources/Zipic/MainWindowView.swift](Sources/Zipic/MainWindowView.swift)

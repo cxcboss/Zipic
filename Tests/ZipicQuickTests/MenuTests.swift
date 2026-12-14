@@ -46,3 +46,33 @@ struct FinderMenuTests {
         #expect(!title.contains("15"))
     }
 }
+
+extension FinderMenuTests {
+    /// Opt in on a WindowServer runner only. Separate UI preparation from
+    /// Finder cold launch, compositor time and the compression itself.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ZIPIC_PROFILE_FINDER"] == "1"))
+    func appKitFeedbackDoesNotTakeFocusOrLeaveAWindow() throws {
+        let app = NSApplication.shared
+        _ = try #require(NSScreen.main)
+        let service = QuickService()
+        let focus = app.keyWindow
+        let hud = ProgressHUD()
+        for iteration in 1...2 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let menu = service.makeMenu(for: [URL(fileURLWithPath: "/tmp/appkit-sample.png")])
+            let shown = ProcessInfo.processInfo.systemUptime
+            #expect(menu.items.count == 5)
+            hud.show(total: 3)
+            let ordered = ProcessInfo.processInfo.systemUptime
+            defer { hud.dismiss() }
+            let panel = try #require(app.windows.first { $0.isVisible && $0 is NSPanel && $0.ignoresMouseEvents })
+            #expect(panel.styleMask.contains(.nonactivatingPanel))
+            #expect(app.keyWindow === focus)
+            hud.advance(1, total: 3)
+            hud.dismiss()
+            #expect(!panel.isVisible)
+            #expect(app.keyWindow === focus)
+            print("Finder probe: \(iteration) menu build \((shown - start) * 1000) ms, feedback order \((ordered - shown) * 1000) ms")
+        }
+    }
+}

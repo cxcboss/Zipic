@@ -577,3 +577,55 @@ private actor QuickProgressCapture {
     #expect(try Data(contentsOf: image) == partial)
     #expect(fixture.files == ["truncated.jpg"])
 }
+
+@Test func finderTargetActuallyAffectsJPEGWithoutShrinkingDimensions() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let path = fixture.url("texture.jpeg")
+    let w = 512, h = 320
+    let context = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+        bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+    var state: UInt32 = 23
+    for i in 0..<(w * h) {
+        state = state &* 1664525 &+ 1013904223
+        let y = UInt8(state >> 24)
+        pixels[i * 4] = y
+        pixels[i * 4 + 1] = y
+        pixels[i * 4 + 2] = y
+        pixels[i * 4 + 3] = 255
+    }
+    let writer = try #require(CGImageDestinationCreateWithURL(path as CFURL, "public.jpeg" as CFString, 1, nil))
+    CGImageDestinationAddImage(writer, try #require(context.makeImage()),
+        [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+    try #require(CGImageDestinationFinalize(writer))
+    let before = try Data(contentsOf: path)
+    var sizes: [Int64] = []
+    for ratio in [1, 3, 9] {
+        let result = try await FinderCompression.Batch(files: [path], action: .copy, ratio: ratio).process(path)
+        #expect(result.pixelWidth == w && result.pixelHeight == h)
+        sizes.append(result.outputSize)
+    }
+    #expect(sizes[0] > sizes[1] && sizes[1] > sizes[2])
+    #expect(try Data(contentsOf: path) == before)
+    print("Finder probe: JPEG source \(before.count), copies 1/3/9× \(sizes)")
+}
+
+@Test func finderJPGFlattenIsWhiteNotBlack() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let path = fixture.url("clear.PNG")
+    let blank = try #require(CGContext(data: nil, width: 48, height: 48, bitsPerComponent: 8,
+        bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    blank.clear(CGRect(x: 0, y: 0, width: 48, height: 48))
+    let writer = try #require(CGImageDestinationCreateWithURL(path as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(writer, try #require(blank.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(writer))
+    let result = try await FinderCompression.Batch(files: [path], action: .convert, ratio: 3).process(path)
+    let source = try #require(CGImageSourceCreateWithURL(result.destinationURL as CFURL, nil))
+    blank.draw(try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)), in: CGRect(x: 0, y: 0, width: 48, height: 48))
+    let rgba = try #require(blank.data?.assumingMemoryBound(to: UInt8.self))
+    #expect((0..<4).allSatisfy { rgba[$0] > 245 })
+}
