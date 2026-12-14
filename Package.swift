@@ -10,11 +10,14 @@ let package = Package(
     ],
     products: [
         .library(name: "TuyaCore", targets: ["TuyaCore"]),
-        .executable(name: "Zipic", targets: ["Zipic"])
+        .executable(name: "Zipic", targets: ["Zipic"]),
+        .executable(name: "ZipicQuick", targets: ["ZipicQuick"])
     ],
     targets: [
+        .target(name: "ZipicWebP"),
         .target(
             name: "TuyaCore",
+            dependencies: ["ZipicWebP"],
             path: "Sources/TuyaCore",
             resources: [.process("Resources")]
         ),
@@ -23,6 +26,8 @@ let package = Package(
             dependencies: ["TuyaCore"],
             path: "Sources/Zipic"
         ),
+        .executableTarget(name: "ZipicQuick", dependencies: ["TuyaCore"]),
+        .testTarget(name: "ZipicQuickTests", dependencies: ["ZipicQuick", "TuyaCore"]),
         .testTarget(
             name: "ZipicTests",
             dependencies: ["TuyaCore"],

@@ -132,6 +132,8 @@ public struct CompressionRequest: Sendable {
     public var inputURL: URL
     public var originalURL: URL
     public var settings: CompressionSettings
+    // Finder uses an exact per-input byte goal, not the editor's KiB field.
+    var quickRatio: Int?
 
     /// Re-check the live original immediately before voluntarily replacing it.
     public var validateOverwrite: (@Sendable () throws -> Void)?

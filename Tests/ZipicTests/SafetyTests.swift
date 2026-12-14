@@ -404,3 +404,134 @@ private func redPixel(_ image: CGImage, x: Int, y: Int) throws -> Bool {
     #expect(try Data(contentsOf: url) == source)
     #expect(try Data(contentsOf: keep) == source)
 }
+
+@Test func quickSelectionIsHomogeneousAndHasIndependentDefaults() throws {
+    let jpg = URL(fileURLWithPath: "/tmp/相册 1.JPG")
+    let jpeg = URL(fileURLWithPath: "/tmp/A.Jpeg")
+    let png = URL(fileURLWithPath: "/tmp/B.PNG")
+    #expect(FinderCompression.normalizedRatio(0) == 3)
+    #expect(FinderCompression.normalizedRatio(11) == 3)
+    #expect(FinderCompression.normalizedRatio(6) == 6)
+    #expect(FinderCompression.conversion(for: [jpg, jpeg]) == .png)
+    #expect(FinderCompression.conversion(for: [png]) == .jpg)
+    #expect(FinderCompression.conversion(for: [jpeg, png]) == nil)
+    #expect(FinderCompression.conversion(for: []) == nil)
+    #expect(FinderCompression.conversion(for: [URL(fileURLWithPath: "/tmp/x.heic")]) == nil)
+    #expect(FinderCompression.conversion(for: [URL(string: "https://example.invalid/file.png")!]) == nil)
+    #expect(FinderCompression.available(for: []).isEmpty)
+}
+
+@Test func finderCopyEvenWhenNoGainAndNoClobber() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let original = fixture.url("Test 1.PNG")
+    let bytes = try imageData("public.png")
+    try bytes.write(to: original)
+    let sentinel = fixture.url("Test 1-compressed.png")
+    try Data("untouched".utf8).write(to: sentinel)
+    let job = FinderCompression.Batch(files: [original, original], action: .copy, ratio: 0)
+    #expect(job.ratio == 3)
+    #expect(job.files.count == 1)
+    let result = try await job.process(original)
+    #expect(result.didWriteOutput)
+    #expect(!result.didOverwriteOriginal)
+    #expect(result.outputSize <= result.originalSize)
+    #expect(result.destinationURL.lastPathComponent == "Test 1-compressed-2.png")
+    #expect(try Data(contentsOf: original) == bytes)
+    #expect(try Data(contentsOf: sentinel) == Data("untouched".utf8))
+}
+
+@Test func finderSwapPreservesOriginalRotationAndNeverOverwritesSibling() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let original = fixture.url("a.JpEg")
+    let bytes = try imageData("public.jpeg", orientation: 6)
+    try bytes.write(to: original)
+    let sibling = fixture.url("a.png")
+    let png = try imageData("public.png")
+    try png.write(to: sibling)
+    let job = FinderCompression.Batch(files: [original], action: .convert, ratio: 3)
+    let result = try await job.process(original)
+    #expect(result.destinationURL.lastPathComponent == "a-2.png")
+    #expect(result.codec == .png)
+    #expect(result.pixelWidth == 64)
+    #expect(result.pixelHeight == 96)
+    let reverse = try await FinderCompression.Batch(files: [sibling], action: .convert, ratio: 3).process(sibling)
+    #expect(reverse.codec == .jpeg)
+    #expect(try Data(contentsOf: original) == bytes)
+    #expect(try Data(contentsOf: sibling) == png)
+    let mixed = FinderCompression.Batch(files: [original, sibling], action: .convert, ratio: 3)
+    let failed = await mixed.run { _, _ in }
+    #expect(failed == 2)
+    #expect(fixture.files.count == 4)
+}
+
+@Test func finderOverwriteOnlySmallerValidBytesAndCorrectFailureCount() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let original = fixture.url("好.jpg"), broken = fixture.url("坏.png")
+    var bytes = try imageData("public.jpeg")
+    bytes.append(Data(repeating: 0, count: 64_000))
+    try bytes.write(to: original)
+    let junk = Data("broken".utf8)
+    try junk.write(to: broken)
+    let link = fixture.url("link.jpg")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+    let job = FinderCompression.Batch(files: [original, broken, link], action: .replace, ratio: 3)
+    let failed = await job.run { _, _ in }
+    #expect(failed == 2)
+    let output = try Data(contentsOf: original)
+    #expect(output.count < bytes.count)
+    let decoded = try await CompressionEngine.inspectImage(at: original)
+    #expect(decoded.pixelWidth == 96)
+    #expect(decoded.pixelHeight == 64)
+    #expect(try Data(contentsOf: broken) == junk)
+    #expect(fixture.files.count == 3)
+}
+
+@Test func finderRejectsWrongFormatAndAnimatedConversion() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let disguised = fixture.url("actually-png.jpg")
+    try imageData("public.png").write(to: disguised)
+    let first = FinderCompression.Batch(files: [disguised], action: .convert, ratio: 3)
+    let failures = await first.run { _, _ in }
+    #expect(failures == 1)
+    let animated = fixture.url("animated.gif")
+    try imageData("com.compuserve.gif", frames: 2).write(to: animated)
+    let second = FinderCompression.Batch(files: [animated], action: .webP, ratio: 3)
+    let skipped = await second.run { _, _ in }
+    #expect(skipped == 1)
+    #expect(fixture.files.count == 2)
+}
+
+@Test func releaseIncludesInProcessAlphaSafeWebP() async throws {
+    if ProcessInfo.processInfo.environment["ZIPIC_REQUIRE_WEBP"] == "1" {
+        try #require(FinderCompression.hasEmbeddedWebP)
+    }
+    guard FinderCompression.hasEmbeddedWebP else { return }
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let url = fixture.url("透明.PNG")
+    let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+    context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(destination))
+    let old = try Data(contentsOf: url)
+    let result = try await FinderCompression.Batch(files: [url], action: .webP, ratio: 3).process(url)
+    #expect(result.codec == .webP)
+    #expect(result.destinationURL.lastPathComponent == "透明.webp")
+    #expect(try Data(contentsOf: url) == old)
+    let source = try #require(CGImageSourceCreateWithURL(result.destinationURL as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.width == 64 && image.height == 48)
+    context.clear(CGRect(x: 0, y: 0, width: 64, height: 48))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 48))
+    let pixel = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+    #expect((120...135).contains(Int(pixel[3])))
+    #expect(pixel[0] > 110 && pixel[1] < 12 && pixel[2] < 12)
+}

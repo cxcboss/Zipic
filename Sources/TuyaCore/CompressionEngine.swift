@@ -5,6 +5,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import QuickLookThumbnailing
+import ZipicWebP
 
 public enum CompressionEngine {
     public static func inspectImage(at url: URL) async throws -> ImageMetadata {
@@ -251,12 +252,14 @@ private extension CompressionEngine {
     ) async throws -> CompressionResult {
         let originalSize = CGSize(width: metadata.pixelWidth, height: metadata.pixelHeight)
         let baseTarget = resolvedSize(from: originalSize, settings: request.settings)
-        let targetBytes = targetLimit(request.settings)
+        let quick = request.quickRatio != nil
+        let targetBytes = request.quickRatio.map { max(1, metadata.fileSize / Int64($0)) }
+            ?? targetLimit(request.settings)
 
         // A target is a ceiling. Re-encoding an already fitting, unmodified
         // image would add another lossy generation. Honor explicit conversions,
         // resize requests, custom destinations and recovery snapshots.
-        if let targetBytes, metadata.fileSize <= targetBytes, baseTarget == originalSize,
+        if !quick, let targetBytes, metadata.fileSize <= targetBytes, baseTarget == originalSize,
            request.settings.outputFormat == .original,
            request.settings.saveMode != .customFolder,
            request.inputURL.standardizedFileURL == request.originalURL.standardizedFileURL,
@@ -310,7 +313,7 @@ private extension CompressionEngine {
                 rendered,
                 codec: codec,
                 settings: request.settings,
-                targetBytes: targetBytes
+                quick: quick, targetBytes: targetBytes
             )
 
             bestData = data
@@ -320,7 +323,7 @@ private extension CompressionEngine {
                 mergedNotes.append(ZipicL10n.string("transparent.areas.were.flattened.onto.white.for.jpg.output"))
             }
 
-            if let targetBytes, Int64(data.count) > targetBytes {
+            if !quick, let targetBytes, Int64(data.count) > targetBytes {
                 scaleFactor *= 0.9
             } else {
                 break
@@ -332,7 +335,7 @@ private extension CompressionEngine {
         }
 
         try Task.checkCancellation()
-        let finalData = codec == .jpeg ? try await optimizedJPEG(outputData) : outputData
+        let finalData = codec == .jpeg && !quick ? try await optimizedJPEG(outputData) : outputData
         guard let check = CGImageSourceCreateWithData(finalData as CFData, nil),
               let uti = CGImageSourceGetType(check), sourceFormat(for: request.inputURL, typeHint: uti).rawValue == codec.rawValue,
               CGImageSourceGetCount(check) == 1,
@@ -340,6 +343,13 @@ private extension CompressionEngine {
               props[kCGImagePropertyPixelWidth] as? Int == bestPixelSize.width.pixelValue,
               props[kCGImagePropertyPixelHeight] as? Int == bestPixelSize.height.pixelValue else {
             throw CompressionError.encodingFailed(codec)
+        }
+        if quick && request.settings.saveMode == .overwriteOriginal {
+            guard let source, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+                  CGImageSourceCreateImageAtIndex(check, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil,
+                  CGImageSourceGetStatusAtIndex(check, 0) == .statusComplete else {
+                throw CompressionError.unreadableImage(request.inputURL)
+            }
         }
         return try await finish(finalData, request: request, metadata: metadata, codec: codec,
                                 width: bestPixelSize.width.pixelValue, height: bestPixelSize.height.pixelValue, notes: mergedNotes)
@@ -377,10 +387,12 @@ private extension CompressionEngine {
         _ cgImage: CGImage,
         codec: OutputCodec,
         settings: CompressionSettings,
+        quick: Bool,
         targetBytes: Int64?
     ) async throws -> Data {
         switch codec {
         case .jpeg:
+            if quick, let targetBytes { return try encodeQuickJPEG(cgImage, target: targetBytes) }
             return try encodeJPEG(cgImage, settings: settings, targetBytes: targetBytes)
         case .png:
             return try encodeCGImage(cgImage, uti: outputUTI(for: .png), properties: [:])
@@ -396,8 +408,48 @@ private extension CompressionEngine {
             let properties: [CFString: Any] = codec == .heic ? [kCGImageDestinationLossyCompressionQuality: qualityFromLevel(settings.qualityLevel)] : [:]
             return try encodeCGImage(cgImage, uti: uti, properties: properties)
         case .webP:
+            if FinderCompression.hasEmbeddedWebP && (quick || tool(named: "cwebp") == nil) {
+                return try embeddedWebP(cgImage, target: targetBytes, quality: qualityFromLevel(settings.qualityLevel))
+            }
             return try await encodeWebP(cgImage, settings: settings, targetBytes: targetBytes)
         }
+    }
+
+    /// Four bounded probes on one rendered frame. Never sacrifice resolution
+    /// or encode the same JPEG generation twice in a Finder action.
+    static func encodeQuickJPEG(_ image: CGImage, target: Int64) throws -> Data {
+        var lo = 0.24, hi = 0.94, under: Data?, smallest: Data?
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            let q = (lo + hi) * 0.5
+            let candidate = try encodeCGImage(image, uti: outputUTI(for: .jpeg),
+                properties: [kCGImageDestinationLossyCompressionQuality: q])
+            if candidate.count <= target {
+                if Double(candidate.count) > Double(target) * 0.94 { return candidate }
+                under = candidate
+                lo = q
+            } else {
+                smallest = smallerData(candidate: candidate, current: smallest)
+                hi = q
+            }
+        }
+        guard let data = under ?? smallest else { throw CompressionError.encodingFailed(.jpeg) }
+        return data
+    }
+
+    static func embeddedWebP(_ image: CGImage, target: Int64?, quality: Double) throws -> Data {
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
+              let provider = image.dataProvider, let storage = provider.data,
+              let width = Int32(exactly: image.width), let height = Int32(exactly: image.height),
+              let stride = Int32(exactly: image.bytesPerRow) else { throw CompressionError.encodingFailed(.webP) }
+        var count = 0
+        guard let bytes = zipic_webp(CFDataGetBytePtr(storage), CFDataGetLength(storage),
+                                    width, height, stride, image.alphaInfo.containsAlpha ? 1 : 0,
+                                    Int32(clamping: target ?? 0), Float(quality * 100), &count)
+        else { throw CompressionError.encodingFailed(.webP) }
+        return Data(bytesNoCopy: bytes, count: count, deallocator: .custom { buffer, _ in
+            zipic_webp_free(buffer.assumingMemoryBound(to: UInt8.self))
+        })
     }
 
     static func encodeJPEG(
@@ -862,7 +914,16 @@ private extension CompressionEngine {
             if let limit, bytes > limit { details.append(ZipicL10n.string("target.size.was.not.reached")) }
             return details.isEmpty ? nil : details.joined(separator: " · ")
         }
-        if sameFormat && sameDimensions && notSmaller {
+        // “Save a copy” must leave a sibling even for an already optimized
+        // image. Use its verified bytes rather than a larger lossy generation.
+        var data = data
+        if request.quickRatio != nil, settings.saveMode == .originalFolder, sameFormat && sameDimensions && notSmaller {
+            let before = FileStamp(request.inputURL)
+            data = try Data(contentsOf: request.inputURL)
+            guard let before, before == FileStamp(request.inputURL), data.count == metadata.fileSize else {
+                throw CompressionError.unreadableImage(request.inputURL)
+            }
+        } else if sameFormat && sameDimensions && notSmaller {
             // A retry can read an immutable backup while the on-disk original is
             // the result of an earlier run. Report the file that actually remains.
             let live = try await inspectImage(at: original)

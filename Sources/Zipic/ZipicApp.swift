@@ -12,6 +12,7 @@ struct ZipicApp: App {
         WindowGroup(AppStrings.appName) {
             MainWindowView(state: state)
                 .frame(minWidth: 650, minHeight: 550)
+                .task { FinderRegistration.refresh() }
                 .task(id: idle) {
                     guard idle else { return }
                     // Keep networking and prompts off the first paint and out of active jobs.
@@ -29,5 +30,7 @@ struct ZipicApp: App {
                 .disabled(updates.checking)
             }
         }
+
+        Settings { FinderSettings() }
     }
 }
