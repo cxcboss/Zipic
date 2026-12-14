@@ -35,5 +35,27 @@ BUILD="$(xcrun vtool -show-build "$EXECUTABLE")"
 echo "$BUILD"
 [[ "$(awk '$1 == "sdk" { print $2 }' <<< "$BUILD")" == "$SDK_VERSION" ]]
 [[ "$(awk '$1 == "minos" { print $2 }' <<< "$BUILD")" == "14.0" ]]
+QUICK="$APP/Contents/Helpers/ZipicQuick.app"
+QINFO="$QUICK/Contents/Info.plist"
+QBIN="$QUICK/Contents/MacOS/ZipicQuick"
+test -x "$QBIN"
+[[ "$(plutil -extract CFBundleIdentifier raw "$QINFO")" == 'tech.xinxiao.zipic.quick' ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$QINFO")" == "$VERSION" ]]
+[[ "$(plutil -extract NSServices.0.NSMessage raw "$QINFO")" == zipicQuick ]]
+[[ "$(plutil -extract NSServices.0.NSPortName raw "$QINFO")" == ZipicQuick ]]
+[[ "$(plutil -extract LSUIElement raw "$QINFO")" == true ]]
+[[ "$(lipo -archs "$QBIN")" == arm64 ]]
+[[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
+[[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
+for binary in "$QBIN" "$EXECUTABLE"; do
+  if otool -L "$binary" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|/Users/'; then exit 1; fi
+done
+for lang in en zh-Hans zh-Hant; do
+  plutil -lint "$QUICK/Contents/Resources/$lang.lproj/ServicesMenu.strings"
+done
+python3 "$ROOT_DIR/scripts/check_localizations.py" "$QUICK/Contents/Resources"
+test -s "$APP/Contents/Resources/WebP/COPYING"
+test -s "$APP/Contents/Resources/WebP/PATENTS"
+codesign --verify --strict "$QUICK"
 codesign --verify --deep --strict "$APP"
 echo "Verified Zipic $VERSION (arm64), archive checksum, resources and ad-hoc signature."

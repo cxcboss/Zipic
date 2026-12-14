@@ -94,3 +94,18 @@
 "update.later" = "Later";
 "update.now" = "Update Now";
 "width" = "Width";
+
+/* Finder */
+"finder.title" = "Finder Actions";
+"finder.ratio" = "Compression ratio";
+"finder.goal" = "Aim for 1/%@ of the original size without resizing.";
+"finder.route" = "Right-click images → Services → Zipic…";
+"finder.refresh" = "Refresh Finder Menu";
+"finder.registered" = "Refreshed";
+"finder.unavailable" = "Install the complete app";
+"finder.copy" = "Compress a Copy";
+"finder.replace" = "Compress and Replace";
+"finder.webP" = "Compress to WebP";
+"finder.convert" = "Compress and Convert";
+"finder.failed" = "Compression Failed";
+"finder.failed.batch" = "Failed to compress %@ file(s)";

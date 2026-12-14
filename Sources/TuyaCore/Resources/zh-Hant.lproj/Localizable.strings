@@ -94,3 +94,18 @@
 "update.later" = "稍後";
 "update.now" = "立即更新";
 "width" = "寬度";
+
+/* Finder */
+"finder.title" = "Finder 快速動作";
+"finder.ratio" = "預設壓縮倍率";
+"finder.goal" = "目標約為原大小的 1/%@，保留像素尺寸。";
+"finder.route" = "選取圖片，按右鍵 → 服務 → 圖縮…";
+"finder.refresh" = "重新整理右鍵選單";
+"finder.registered" = "已重新整理";
+"finder.unavailable" = "請安裝完整應用程式";
+"finder.copy" = "壓縮不覆蓋";
+"finder.replace" = "壓縮覆蓋";
+"finder.webP" = "壓縮為 WebP";
+"finder.convert" = "壓縮並轉換格式";
+"finder.failed" = "壓縮失敗";
+"finder.failed.batch" = "%@ 個檔案壓縮失敗";

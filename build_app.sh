@@ -42,8 +42,17 @@ test -s "$SOURCE_ICON_PATH"
 mkdir -p "$ROOT_DIR/.build"
 SCRATCH="$(mktemp -d "$ROOT_DIR/.build/zipic-release.XXXXXXXX")"
 trap 'rm -rf "$SCRATCH"' EXIT
-buildFlags=(--build-system native --scratch-path "$SCRATCH" --sdk "$SDKROOT"
-            -c release --arch arm64 --product "$PRODUCT_NAME")
+mkdir "$SCRATCH/codec"
+zsh "$ROOT_DIR/scripts/build_webp.sh" "$SCRATCH/codec"
+codecFlags=(-Xcc -DZIPIC_STATIC_WEBP -Xcc "-I$SCRATCH/codec/libwebp-1.6.0/src"
+            -Xlinker "$SCRATCH/codec/libzipicwebp.a")
+commonFlags=(--build-system native --scratch-path "$SCRATCH/swift" --sdk "$SDKROOT"
+             -c release --arch arm64 "${codecFlags[@]}")
+if [[ "${ZIPIC_RUN_TESTS:-0}" == 1 ]]; then
+  ZIPIC_REQUIRE_WEBP=1 xcrun --sdk macosx swift test "${commonFlags[@]}" --no-parallel
+fi
+buildFlags=("${commonFlags[@]}" --product "$PRODUCT_NAME")
+xcrun --sdk macosx swift build "${commonFlags[@]}" --product ZipicQuick
 xcrun --sdk macosx swift build -v "${buildFlags[@]}" -Xswiftc -Xclang-linker -Xswiftc -v
 BUILD_DIR="$(xcrun --sdk macosx swift build "${buildFlags[@]}" --show-bin-path)"
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
@@ -119,7 +128,21 @@ xcrun swift-stdlib-tool \
   --destination "$FRAMEWORKS_DIR" \
   --platform macosx
 
+HELPER="$APP_DIR/Contents/Helpers/ZipicQuick.app"
+mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources" "$RESOURCES_DIR/WebP"
+cp "$BUILD_DIR/ZipicQuick" "$HELPER/Contents/MacOS/"
+cp "$ROOT_DIR/Resources/Quick/Info.plist" "$HELPER/Contents/Info.plist"
+for key in CFBundleVersion CFBundleShortVersionString; do
+  plutil -insert "$key" -string "$VERSION" "$HELPER/Contents/Info.plist"
+done
+cp "$SOURCE_ICON_PATH" "$HELPER/Contents/Resources/$ICON_NAME.icns"
+for lang in en zh-Hans zh-Hant; do
+  mkdir "$HELPER/Contents/Resources/$lang.lproj"
+  cp "$RESOURCES_DIR/$lang.lproj/"{Localizable,ServicesMenu}.strings "$HELPER/Contents/Resources/$lang.lproj/"
+done
+cp "$SCRATCH/codec/libwebp-1.6.0/"{COPYING,PATENTS,AUTHORS} "$RESOURCES_DIR/WebP/"
 xattr -cr "$APP_DIR"
+codesign --force --sign - "$HELPER" >/dev/null
 codesign --force --deep --sign - "$APP_DIR" >/dev/null
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"

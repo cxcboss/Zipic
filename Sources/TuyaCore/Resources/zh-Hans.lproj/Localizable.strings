@@ -94,3 +94,18 @@
 "update.later" = "稍后";
 "update.now" = "立刻更新";
 "width" = "宽度";
+
+/* Finder */
+"finder.title" = "访达快捷操作";
+"finder.ratio" = "默认压缩倍率";
+"finder.goal" = "目标约为原大小的 1/%@，保留像素尺寸。";
+"finder.route" = "选中图片，右键 → 服务 → 图缩…";
+"finder.refresh" = "刷新右键菜单";
+"finder.registered" = "已刷新";
+"finder.unavailable" = "请安装完整应用";
+"finder.copy" = "压缩不覆盖";
+"finder.replace" = "压缩覆盖";
+"finder.webP" = "压缩成 WebP";
+"finder.convert" = "压缩并格式转换";
+"finder.failed" = "压缩失败";
+"finder.failed.batch" = "%@ 个文件压缩失败";
