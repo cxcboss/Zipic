@@ -109,3 +109,6 @@
 "finder.convert" = "压缩并格式转换";
 "finder.failed" = "压缩失败";
 "finder.failed.batch" = "%@ 个文件压缩失败";
+
+"finder.native.scope" = "在「下载」或「图片」选中图片，右键 → 图缩。首次需启用访达扩展。";
+"finder.native.enable" = "打开访达扩展设置";

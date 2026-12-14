@@ -53,6 +53,7 @@ if [[ "${ZIPIC_RUN_TESTS:-0}" == 1 ]]; then
 fi
 buildFlags=("${commonFlags[@]}" --product "$PRODUCT_NAME")
 xcrun --sdk macosx swift build "${commonFlags[@]}" --product ZipicQuick
+xcrun --sdk macosx swift build "${commonFlags[@]}" --product ZipicFinder
 xcrun --sdk macosx swift build -v "${buildFlags[@]}" -Xswiftc -Xclang-linker -Xswiftc -v
 BUILD_DIR="$(xcrun --sdk macosx swift build "${buildFlags[@]}" --show-bin-path)"
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
@@ -140,10 +141,23 @@ for lang in en zh-Hans zh-Hant; do
   mkdir "$HELPER/Contents/Resources/$lang.lproj"
   cp "$RESOURCES_DIR/$lang.lproj/"{Localizable,ServicesMenu}.strings "$HELPER/Contents/Resources/$lang.lproj/"
 done
+FINDER="$APP_DIR/Contents/PlugIns/ZipicFinder.appex"
+mkdir -p "$FINDER/Contents/MacOS" "$FINDER/Contents/Resources"
+cp "$BUILD_DIR/ZipicFinder" "$FINDER/Contents/MacOS/"
+cp "$ROOT_DIR/Resources/Finder/Info.plist" "$FINDER/Contents/Info.plist"
+for key in CFBundleVersion CFBundleShortVersionString; do
+  plutil -insert "$key" -string "$VERSION" "$FINDER/Contents/Info.plist"
+done
+for lang in en zh-Hans zh-Hant; do
+  mkdir "$FINDER/Contents/Resources/$lang.lproj"
+  cp "$RESOURCES_DIR/$lang.lproj/Localizable.strings" "$FINDER/Contents/Resources/$lang.lproj/"
+  cp "$ROOT_DIR/Resources/Finder/$lang.lproj/InfoPlist.strings" "$FINDER/Contents/Resources/$lang.lproj/"
+done
 cp "$SCRATCH/codec/libwebp-1.6.0/"{COPYING,PATENTS,AUTHORS} "$RESOURCES_DIR/WebP/"
 xattr -cr "$APP_DIR"
 codesign --force --sign - "$HELPER" >/dev/null
-codesign --force --deep --sign - "$APP_DIR" >/dev/null
+codesign --force --sign - --entitlements "$ROOT_DIR/Resources/Finder/Entitlements.plist" "$FINDER" >/dev/null
+codesign --force --sign - "$APP_DIR" >/dev/null
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
 

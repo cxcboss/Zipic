@@ -47,7 +47,31 @@ test -x "$QBIN"
 [[ "$(lipo -archs "$QBIN")" == arm64 ]]
 [[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
 [[ "$(xcrun vtool -show-build "$QBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
-for binary in "$QBIN" "$EXECUTABLE"; do
+FINDER="$APP/Contents/PlugIns/ZipicFinder.appex"
+FINFO="$FINDER/Contents/Info.plist"
+FBIN="$FINDER/Contents/MacOS/ZipicFinder"
+echo "Inspecting native Finder plug-in bundle"
+test -x "$FBIN"
+[[ "$(plutil -extract CFBundleIdentifier raw "$FINFO")" == 'tech.xinxiao.zipic.finder' ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$FINFO")" == "$VERSION" ]]
+[[ "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$FINFO")" == com.apple.FinderSync ]]
+[[ "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$FINFO")" == ZipicFinderExtension ]]
+[[ "$(lipo -archs "$FBIN")" == arm64 ]]
+[[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "minos" { print $2 }')" == 14.0 ]]
+[[ "$(xcrun vtool -show-build "$FBIN" | awk '$1 == "sdk" { print $2 }')" == "$SDK_VERSION" ]]
+echo "Checking native Finder plug-in signature and its exact sandbox permissions"
+codesign --verify --strict "$FINDER"
+codesign -d --entitlements - --xml "$FINDER" | plutil -convert xml1 -o "$TEMP_DIR/finder-entitlements.plist" -
+python3 - "$TEMP_DIR/finder-entitlements.plist" "$ROOT_DIR/Resources/Finder/Entitlements.plist" <<'PYENT'
+import plistlib, sys
+with open(sys.argv[1], "rb") as actual, open(sys.argv[2], "rb") as expected:
+    assert plistlib.load(actual) == plistlib.load(expected), "Unexpected Finder Extension entitlements"
+PYENT
+python3 "$ROOT_DIR/scripts/check_localizations.py" "$FINDER/Contents/Resources"
+for lang in en zh-Hans zh-Hant; do
+  plutil -lint "$FINDER/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
+for binary in "$QBIN" "$EXECUTABLE" "$FBIN"; do
   if otool -L "$binary" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|/Users/'; then exit 1; fi
 done
 for lang in en zh-Hans zh-Hant; do

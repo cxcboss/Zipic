@@ -109,3 +109,6 @@
 "finder.convert" = "壓縮並轉換格式";
 "finder.failed" = "壓縮失敗";
 "finder.failed.batch" = "%@ 個檔案壓縮失敗";
+
+"finder.native.scope" = "在「下載項目」或「圖片」選取圖片，按右鍵 → 圖縮。首次需啟用 Finder 延伸功能。";
+"finder.native.enable" = "打開 Finder 延伸功能設定";

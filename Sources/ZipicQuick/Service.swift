@@ -80,24 +80,13 @@ final class QuickService: NSObject, NSApplicationDelegate {
     func makeMenu(for urls: [URL]) -> NSMenu {
         let menu = NSMenu(title: ZipicL10n.appName)
         menu.autoenablesItems = false
-        let supported = FinderCompression.available(for: urls)
-        for (action, symbol) in [(FinderAction.copy, "plus.square.on.square"),
-                                 (.webP, "globe"), (.convert, "arrow.left.arrow.right"), (.replace, "arrow.triangle.2.circlepath")] {
-            guard supported.contains(action) else { continue }
+        for action in FinderActionMenu.commands(for: urls) {
             if action == .replace { menu.addItem(.separator()) }
-            let title = switch action {
-            case .replace: ZipicL10n.string("finder.replace")
-            case .copy: ZipicL10n.string("finder.copy")
-            case .webP: ZipicL10n.string("finder.webP")
-            case .convert: ZipicL10n.string("finder.convert")
-            }
-            let item = menu.addItem(withTitle: title, action: #selector(choose(_:)), keyEquivalent: "")
+            let item = menu.addItem(withTitle: FinderActionMenu.title(action, urls: urls),
+                                    action: #selector(choose(_:)), keyEquivalent: "")
             item.representedObject = action.rawValue
             item.target = self
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            if action == .convert, let result = FinderCompression.conversion(for: urls) {
-                item.title += result == .png ? "  JPG → PNG" : "  PNG → JPG"
-            }
+            item.image = NSImage(systemSymbolName: FinderActionMenu.symbol(action), accessibilityDescription: nil)
         }
         return menu
     }
