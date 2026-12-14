@@ -49,3 +49,34 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      - name: Prepare a disposable QA-only registration utility
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/register.swift" <<'SWIFT'
+          import CoreServices
+          import Foundation
+          let args = CommandLine.arguments
+          guard args.count == 2 else { exit(2) }
+          let target = URL(fileURLWithPath: args[1], isDirectory: true).standardizedFileURL
+          guard target.path.hasPrefix("/private/tmp/zipic-native-qa."),
+                Bundle(url: target)?.bundleIdentifier == "tech.xinxiao.zipic.qa" else { exit(3) }
+          let ext = target.appendingPathComponent("Contents/PlugIns/ZipicFinder.appex", isDirectory: true)
+          guard Bundle(url: ext)?.bundleIdentifier == "tech.xinxiao.zipic.qa.finder" else { exit(4) }
+          let status = LSRegisterURL(target as CFURL, true)
+          print("QA LaunchServices registration status:", status)
+          exit(status == noErr ? 0 : 5)
+          SWIFT
+          xcrun --sdk macosx swiftc -O -target arm64-apple-macosx14.0 "$RUNNER_TEMP/register.swift" -o "$RUNNER_TEMP/ZipicQARegister"
+          codesign --force --sign - "$RUNNER_TEMP/ZipicQARegister"
+          (cd "$RUNNER_TEMP" && shasum -a 256 ZipicQARegister > ZipicQARegister.sha256 && cat ZipicQARegister.sha256)
+      - name: Save the utility separately; not part of the published package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: zipic-1.3.1-native-qa-registration
+          path: |
+            ${{ runner.temp }}/ZipicQARegister
+            ${{ runner.temp }}/ZipicQARegister.sha256
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

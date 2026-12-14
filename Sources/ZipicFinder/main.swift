@@ -18,17 +18,28 @@ final class ZipicFinderExtension: FIFinderSync {
         log.notice("Native extension initialized with \((self.scope?.directories.count ?? 0), privacy: .public) scoped folders")
     }
 
+    override func beginObservingDirectory(at url: URL) {
+        // No paths or filenames in the diagnostic. No folder scan or badge.
+        log.info("Finder began observing a scoped folder")
+    }
+
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
-        guard menuKind == .contextualMenuForItems,
-              let files = FIFinderSyncController.default().selectedItemURLs(),
-              scope?.allowsMenu(for: files) == true, Thread.isMainThread else { return nil }
-        // Finder's synchronous Objective-C callback arrives on the main
-        // thread. This box bridges only the isolation annotation; it is never
-        // captured by a Task or transferred to another thread.
+        let files = FIFinderSyncController.default().selectedItemURLs() ?? []
+        let observedScope = scope?.allowsMenu(for: files) == true
+        let onMain = Thread.isMainThread
+        log.notice("Finder query kind=\(menuKind.rawValue, privacy: .public), items=\(files.count, privacy: .public), scoped=\(observedScope, privacy: .public), main=\(onMain, privacy: .public)")
+        guard menuKind == .contextualMenuForItems, observedScope else { return nil }
+
+        // Finder may call this synchronous hook on the extension's callback
+        // queue. Build AppKit state on the main queue, then hand the completed
+        // menu straight back to Finder. No work depending on Finder is done on
+        // the main queue, and this path never touches any selected file.
         let receiver = OnCallingThread(value: self)
-        return MainActor.assumeIsolated {
+        let render: @MainActor @Sendable () -> OnCallingThread<NSMenu> = {
             OnCallingThread(value: receiver.value.makeFinderMenu(for: files))
-        }.value
+        }
+        if onMain { return MainActor.assumeIsolated(render).value }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(render) }.value
     }
 
     private struct OnCallingThread<T>: @unchecked Sendable {
@@ -70,7 +81,10 @@ final class ZipicFinderExtension: FIFinderSync {
     private func dispatch(_ action: FinderAction) {
         let clicked = ProcessInfo.processInfo.systemUptime
         guard let scope, let selection = FIFinderSyncController.default().selectedItemURLs(),
-              scope.allowsMenu(for: selection) else { return }
+              scope.allowsMenu(for: selection) else {
+            log.error("Finder action declined: selection unavailable or outside scope")
+            return
+        }
         let job = FinderCompression.Batch(files: selection, action: action, ratio: FinderSharedRatio.current(),
                                           validateInput: { scope.safeInput($0) })
         let count = job.files.count, ratio = job.ratio
